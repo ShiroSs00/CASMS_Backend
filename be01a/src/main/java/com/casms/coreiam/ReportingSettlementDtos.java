@@ -111,6 +111,8 @@ final class ReportingSettlementDtos {
                                 long underpaidAmountVnd, long overpaymentExcessVnd,
                                 int completeCruiseCount, int incompleteCruiseCount,
                                 Long completedRealizedProfitSubtotalVnd,
+                                Long verifiedManagementCostSubtotalVnd,
+                                Long verifiedOperatingCostSubtotalVnd,
                                 Map<String, MetricScopeInfo> scopes) {}
     record SupplierFinancialStatement(ReportMetadata meta, UUID supplierId, String supplierName,
                                       long commercialGrossVnd, long commercialCommissionVnd,

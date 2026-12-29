@@ -137,15 +137,17 @@ class CommercialCatalog {
         var planning = parsePlanningWindow(filters);
         if (planning == null) {
             String fields = """
-                    r.*, (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
+                    r.*, o.code AS offering_code, o.name AS offering_name,
+                    (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
                         AND EXISTS (SELECT 1 FROM casms_core.supplier_contract c
                             JOIN casms_core.supplier s ON s.id = c.supplier_id
-                            JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = c.supplier_id
+                            JOIN casms_core.offering o2 ON o2.id = r.offering_id AND o2.supplier_id = c.supplier_id
                             WHERE c.id = r.contract_id AND c.supplier_id = r.supplier_id
-                                AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
+                                AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o2.status = 'ACTIVE'
                                 AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
                     """;
-            return store.page(fields, RATE.sqlName + " r" + BUSINESS_DATE, "r.supplier_id = ? AND r.contract_id = ?",
+            String fromSql = RATE.sqlName + " r LEFT JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = r.supplier_id" + BUSINESS_DATE;
+            return store.page(fields, fromSql, "r.supplier_id = ? AND r.contract_id = ?",
                     "r.status", filters, time.today(), tenant, contract);
         }
         String planCond = """
@@ -154,7 +156,8 @@ class CommercialCatalog {
                     AND c.valid_from <= vn.use_from AND c.valid_to >= vn.use_to)
                 """;
         String fields = """
-                r.*, (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
+                r.*, o.code AS offering_code, o.name AS offering_name,
+                (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
                     AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
                     AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible,
                 """ + planCond + """

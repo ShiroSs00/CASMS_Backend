@@ -1273,6 +1273,8 @@ class ReportingSettlementService {
         Long realizedProfitOut = allCompletedAndVerified ? (companyRevenue - (totalVerMgmt + totalVerOps)) : null;
         Long completedProfitSubtotal = completeCruiseCount > 0
                 ? (completedCompRevSubtotal - (totalVerMgmt + totalVerOps)) : null;
+        Long verifiedMgmtSubtotal = completeCruiseCount > 0 ? totalVerMgmt : null;
+        Long verifiedOpsSubtotal = completeCruiseCount > 0 ? totalVerOps : null;
 
         // BE-15 + BE-28: Single-query cabin revenue scoped to exact filteredCruiseIds (no N+1, no passenger fan-out!)
         List<CabinTypeRevenueRow> byCabin = filteredCruiseIds.isEmpty() ? List.of() : store.jdbc.queryForList(
@@ -1370,6 +1372,7 @@ class ReportingSettlementService {
                 confirmedBookingValue, matchedReceipts, unallocatedReceipts,
                 underpaidAmount, overpaymentExcess,
                 completeCruiseCount, incompleteCruiseCount, completedProfitSubtotal,
+                verifiedMgmtSubtotal, verifiedOpsSubtotal,
                 Map.copyOf(scopes));
     }
 
@@ -1971,8 +1974,8 @@ class ReportingSettlementService {
                     """, sid);
             int schedMaint = countInt("""
                     SELECT count(*) FROM casms_core.fleet_maintenance_block
-                    WHERE ship_id = ? AND status = 'SCHEDULED'
-                    """, sid);
+                    WHERE ship_id = ? AND status = 'SCHEDULED' AND ends_at > ?
+                    """, sid, Timestamp.from(clock.now()));
             List<String> resourceBlockers = new ArrayList<>();
             if (!"ACTIVE".equals(shipStatus)) resourceBlockers.add("SHIP_NOT_ACTIVE:" + shipStatus);
             if (!binaryAsset) resourceBlockers.add("BINARY_3D_ASSET_MISSING");
