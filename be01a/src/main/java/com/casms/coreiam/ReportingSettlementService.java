@@ -1667,7 +1667,22 @@ class ReportingSettlementService {
             boolean missingTeams = teamCount < 2;
             int portCount = countInt("SELECT count(*) FROM casms_core.cruise_port WHERE cruise_id = ?", cid);
             boolean missingItinerary = portCount == 0;
-            int blockers = (missingPricing ? 1 : 0) + (missingTeams ? 1 : 0) + (missingItinerary ? 1 : 0);
+            // BE-R3-18 (S1-04): Reflect all core readiness blocker categories in blockerCount
+            int activePkgCount = countInt(
+                    "SELECT count(*) FROM casms_core.service_package WHERE cruise_id = ? AND status = 'ACTIVE'", cid);
+            boolean missingPackages = activePkgCount == 0;
+            int asmCount = countInt("""
+                    SELECT count(*) FROM casms_core.cruise_manager
+                    WHERE cruise_id = ? AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true
+                    """, cid);
+            boolean missingAsm = asmCount == 0;
+            int mandatoryCostCount = countInt("""
+                    SELECT count(DISTINCT cost_type) FROM casms_core.cruise_cost
+                    WHERE cruise_id = ? AND cost_type IN ('SHIP_CREW_RENTAL','HOUSEKEEPING_RENTAL','FUEL','SHIP_PORT_FEE')
+                    """, cid);
+            boolean missingMandatoryCosts = mandatoryCostCount < MANDATORY_COST_TYPES.size();
+            int blockers = (missingPricing ? 1 : 0) + (missingTeams ? 1 : 0) + (missingItinerary ? 1 : 0)
+                    + (missingPackages ? 1 : 0) + (missingAsm ? 1 : 0) + (missingMandatoryCosts ? 1 : 0);
 
             // Never fabricate estimated revenue when pricing is incomplete!
             Long estRoomRev = missingPricing ? null : countLong("""

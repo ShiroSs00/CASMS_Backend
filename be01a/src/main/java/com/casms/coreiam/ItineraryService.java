@@ -525,6 +525,12 @@ class ItineraryService {
     @Transactional(readOnly = true)
     SupplierScopedCruiseDiscoveryPage listSupplierScopedCruises(
             CorePrincipal actor, String statusFilter, String q, int page, int size) {
+        return listSupplierScopedCruises(actor, statusFilter, q, false, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    SupplierScopedCruiseDiscoveryPage listSupplierScopedCruises(
+            CorePrincipal actor, String statusFilter, String q, boolean includePortMatchedDrafts, int page, int size) {
         UUID supId = store.own(actor);
         int safePage = Math.max(0, page);
         int safeSize = Math.min(100, Math.max(1, size));
@@ -534,9 +540,25 @@ class ItineraryService {
                     EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.supplier_id = ?)
                     OR EXISTS (SELECT 1 FROM casms_core.shore_trip_confirmation stc WHERE stc.cruise_id = c.id AND stc.supplier_id = ?)
                     OR EXISTS (SELECT 1 FROM casms_core.cruise_team ct WHERE ct.cruise_id = c.id AND ct.supplier_id = ?)
-                )
                 """);
         List<Object> params = new ArrayList<>(List.of(supId, supId, supId));
+        if (includePortMatchedDrafts) {
+            // BE-R3-18 (S3-07): Opt-in discovery of DRAFT cruises calling at ports where this supplier has
+            // an ACTIVE shore offering placement + ACTIVE contract so they can proactively confirm shore tours.
+            where.append("""
+                    OR (c.status = 'DRAFT' AND EXISTS (
+                        SELECT 1
+                        FROM casms_core.cruise_port cp
+                        JOIN casms_core.destination d ON d.port_id = cp.port_id
+                        JOIN casms_core.offering_placement op ON op.destination_id = d.id AND op.status = 'ACTIVE'
+                        JOIN casms_core.offering o ON o.id = op.offering_id AND o.supplier_id = ? AND o.status = 'ACTIVE'
+                        JOIN casms_core.supplier_contract sc ON sc.supplier_id = o.supplier_id AND sc.status = 'ACTIVE'
+                        WHERE cp.cruise_id = c.id
+                    ))
+                    """);
+            params.add(supId);
+        }
+        where.append(")");
         if (statusFilter != null && !statusFilter.isBlank()) {
             where.append(" AND c.status = ?");
             params.add(statusFilter.trim().toUpperCase(Locale.ROOT));

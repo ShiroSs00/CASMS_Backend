@@ -1258,7 +1258,8 @@ class PassengerIdentityService {
                         WHERE scope_type = 'PHONE' AND scope_hash = ? AND purpose = ? AND created_at > ?
                         """, Long.class, phoneHash, purpose, Timestamp.from(cooldownStart));
                 if (recentCooldown != null && recentCooldown > 0) {
-                    throw error(TOO_MANY_REQUESTS);
+                    throw error(TOO_MANY_REQUESTS, "OTP_RESEND_COOLDOWN", "bookingCode",
+                            "Please wait before requesting another verification code.");
                 }
                 jdbc.update("""
                         INSERT INTO casms_core.otp_rate_limit_event(id, scope_type, scope_hash, purpose, created_at, expires_at)

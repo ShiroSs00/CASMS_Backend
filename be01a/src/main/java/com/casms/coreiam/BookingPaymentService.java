@@ -192,6 +192,16 @@ class BookingPaymentService {
             throw new BookingRuleViolation(CONFLICT, "SALE_UNAVAILABLE");
         }
 
+        // BE-R3-14: Proactively expire overdue holds on this cruise under the inventory lock
+        // so expired cabins/capacity can be rebooked immediately without hitting unique HELD constraints.
+        for (var expRow : store.jdbc.queryForList("""
+                SELECT id FROM casms_core.booking
+                WHERE cruise_id = ? AND booking_status = 'PENDING_PAYMENT' AND hold_expires_at <= ?
+                FOR UPDATE SKIP LOCKED
+                """, cruiseId, Timestamp.from(now))) {
+            expireSingleBooking(uuid(expRow, "id"), now);
+        }
+
         var pkg = loadActivePackageForCruise(cruiseId, req.servicePackageId());
         long pkgUnitPrice = ((Number) pkg.get("unit_price_vnd")).longValue();
         long pkgCommUnit = ((Number) pkg.get("commission_unit_vnd")).longValue();
