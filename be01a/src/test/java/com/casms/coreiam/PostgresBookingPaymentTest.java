@@ -773,9 +773,8 @@ class PostgresBookingPaymentTest {
         ddl.update("UPDATE casms_core.booking_passenger_account_link SET link_status = 'ACTIVE' WHERE booking_passenger_id = ? AND linked_user_id = ?",
                 adultPaxId, linkedActor.id());
 
-        // Booker can issue QR for both linked adult and managed companion
-        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 201)
-                .path("qrToken").asText()).isNotBlank();
+        // BE-R3-15: Booker can issue QR for managed companion, but NOT for an independent adult linked to another account (403)
+        expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 403);
         assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + childPaxId + "/qr", booker, null, 201)
                 .path("qrToken").asText()).isNotBlank();
 
@@ -796,7 +795,7 @@ class PostgresBookingPaymentTest {
 
         // Completed cruise blocks new QR issuance (409 QR_UNAVAILABLE)
         ddl.update("UPDATE casms_core.cruise SET status = 'COMPLETED' WHERE id = ?", fx.cruiseId());
-        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", booker, null, 409)
+        assertThat(expect("POST", "/api/bookings/" + qrBid + "/passengers/" + adultPaxId + "/qr", linkedActor, null, 409)
                 .path("code").asText()).isEqualTo("QR_UNAVAILABLE");
         var completedDetail = expect("GET", "/api/bookings/" + qrBid, booker, null, 200);
         assertThat(completedDetail.path("allowedActions").toString()).doesNotContain("ISSUE_QR");

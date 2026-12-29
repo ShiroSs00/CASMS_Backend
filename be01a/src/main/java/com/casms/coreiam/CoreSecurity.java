@@ -61,7 +61,7 @@ class CoreSecurity {
         cfg.setAllowedHeaders(List.of(
                 "Authorization", "Content-Type", "If-Match", "Idempotency-Key",
                 "Accept", "X-Requested-With", "X-Pos-Device-Token", "X-Offline-Session-Token"));
-        cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag", "Content-Disposition", "X-Asset-Sha256"));
+        cfg.setExposedHeaders(List.of("X-Cruise-Revision", "ETag", "Content-Disposition", "X-Asset-Sha256", "Date"));
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", cfg);
         return source;

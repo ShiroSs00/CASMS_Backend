@@ -174,8 +174,10 @@ class FleetModels {
         String table = "casms_core.ship_model_version";
         String filter = "model_id = ? AND status = 'ACTIVE'";
         var page = actor.role() == SHIP_MANAGER
-                ? store.page(VERSION_FIELDS, table, filter + " AND (" + PROVISIONABLE_VERSION_SCOPE + ")", "manifest_sha256", filters, model, actor.id())
-                : store.page(VERSION_FIELDS, table, filter, "manifest_sha256", filters, model);
+                ? store.pageOrdered(VERSION_FIELDS, table, filter + " AND (" + PROVISIONABLE_VERSION_SCOPE + ")",
+                        "manifest_sha256", "version DESC, id DESC", filters, model, actor.id())
+                : store.pageOrdered(VERSION_FIELDS, table, filter,
+                        "manifest_sha256", "version DESC, id DESC", filters, model);
         return FleetAccess.page(page, this::version);
     }
 

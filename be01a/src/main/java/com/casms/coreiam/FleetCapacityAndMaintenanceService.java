@@ -21,10 +21,12 @@ import static org.springframework.http.HttpStatus.*;
 class FleetCapacityAndMaintenanceService {
     private final CatalogStore store;
     private final FleetAccess fleet;
+    private final BookingClock clock;
 
-    FleetCapacityAndMaintenanceService(CatalogStore store, FleetAccess fleet) {
+    FleetCapacityAndMaintenanceService(CatalogStore store, FleetAccess fleet, BookingClock clock) {
         this.store = store;
         this.fleet = fleet;
+        this.clock = clock;
     }
 
     // --- CLEAN03-05: Time-Based Maintenance / Availability Blocks ---
@@ -64,7 +66,7 @@ class FleetCapacityAndMaintenanceService {
         MaintenanceScope scope = required(body.scopeType());
         Instant startsAt = required(body.startsAt());
         Instant endsAt = required(body.endsAt());
-        if (!endsAt.isAfter(startsAt)) {
+        if (!endsAt.isAfter(startsAt) || !endsAt.isAfter(clock.now())) {
             throw error(BAD_REQUEST);
         }
         String reason = text(body.reason(), 1000);
@@ -128,7 +130,7 @@ class FleetCapacityAndMaintenanceService {
             store.revision(row, expectedRevision);
         }
         Instant endsAt = instant(row, "ends_at");
-        if (endsAt != null && !endsAt.isAfter(Instant.now())) {
+        if (endsAt != null && !endsAt.isAfter(clock.now())) {
             throw error(CONFLICT);
         }
         long curRev = ((Number) row.get("revision")).longValue();
@@ -328,8 +330,17 @@ class FleetCapacityAndMaintenanceService {
                 JOIN casms_core.cruise c ON c.id = ow.cruise_id
                 WHERE op.ship_area_id = ? AND c.status IN ('PENDING_APPROVAL','APPROVED','IN_PROGRESS')
                   AND ow.starts_at < ? AND ow.ends_at > ?
-                ORDER BY c.code ASC
-                """, areaId, Timestamp.from(endsAt), Timestamp.from(startsAt));
+                UNION
+                SELECT DISTINCT c.id, c.code, c.status
+                FROM casms_core.cruise_offering co
+                JOIN casms_core.offering_placement op ON op.id = co.placement_id
+                JOIN casms_core.cruise c ON c.id = co.cruise_id
+                WHERE op.ship_area_id = ? AND c.status IN ('PENDING_APPROVAL','APPROVED','IN_PROGRESS')
+                  AND NOT EXISTS (SELECT 1 FROM casms_core.offering_window ow WHERE ow.cruise_offering_id = co.id)
+                  AND c.departure_at < ? AND c.return_at > ?
+                ORDER BY code ASC
+                """, areaId, Timestamp.from(endsAt), Timestamp.from(startsAt),
+                areaId, Timestamp.from(endsAt), Timestamp.from(startsAt));
     }
 
     private MaintenanceBlock toBlock(Map<String, Object> r) {
