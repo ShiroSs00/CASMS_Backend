@@ -4,24 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Provisioning mode (preflight & verify are read-only; prepare-demo-cutover, init, resume & stage-candidate require confirmation)"
+        description: "Provisioning mode (preflight & verify are read-only; prepare-demo-cutover, enable-demo-sepay, init, resume & stage-candidate require confirmation)"
         required: true
         type: choice
         default: preflight
         options:
           - preflight
           - prepare-demo-cutover
+          - enable-demo-sepay
           - init
           - resume
           - stage-candidate
           - verify
       confirmation:
-        description: "init/resume/stage-candidate: PROVISION_CLEAN_CORE_DEMO | prepare-demo-cutover: PREPARE_DEMO_CUTOVER | preflight/verify: leave blank"
+        description: "init/resume/stage-candidate: PROVISION_CLEAN_CORE_DEMO | prepare-demo-cutover: PREPARE_DEMO_CUTOVER | enable-demo-sepay: ENABLE_DEMO_SEPAY | preflight/verify: leave blank"
         required: false
         default: ""
         type: string
       maintenance_ack:
-        description: "For prepare-demo-cutover ONLY: explicitly acknowledge maintenance window (must be true)"
+        description: "For prepare-demo-cutover & enable-demo-sepay ONLY: explicitly acknowledge maintenance window (must be true)"
         required: false
         default: false
         type: boolean
@@ -72,6 +73,17 @@ jobs:
                 exit 1
               fi
               echo "OK: Confirmed maintenance-acknowledged prepare-demo-cutover on main by ${GITHUB_ACTOR}."
+              ;;
+            enable-demo-sepay)
+              if [ "${CONFIRMATION_INPUT}" != "ENABLE_DEMO_SEPAY" ]; then
+                echo "::error::Mode 'enable-demo-sepay' requires exact confirmation ENABLE_DEMO_SEPAY."
+                exit 1
+              fi
+              if [ "${MAINTENANCE_ACK}" != "true" ]; then
+                echo "::error::Mode 'enable-demo-sepay' requires maintenance_ack=true."
+                exit 1
+              fi
+              echo "OK: Confirmed maintenance-acknowledged enable-demo-sepay on main by ${GITHUB_ACTOR}."
               ;;
             init|resume|stage-candidate)
               if [ "${CONFIRMATION_INPUT}" != "PROVISION_CLEAN_CORE_DEMO" ]; then
