@@ -1,6 +1,6 @@
 # BE → FE Handoff API Contract (UI V1)
 
-**API Ready for FE:** `YES` (pending PR CI GREEN & merge)
+**API Ready for FE:** `YES` (`BE_READY_FOR_FE`, PR #160 CI GREEN, pending merge)
 
 ---
 
@@ -64,7 +64,7 @@
 
 ## 3. Crew Team Permissions & Optional Auto-Code (BE-03 / UI-05, UI-08)
 
-- `GET /api/supplier/me` & `GET /api/suppliers/{id}` now include:
+- `GET /api/suppliers/{id}` (accessible to internal roles and the authenticated `SUPPLIER` for its own `supplierId`) now includes:
   - `allowed_team_types`: `["SHIP_CREW"]` / `["HOUSEKEEPING_CREW"]` / `[]` (fail-closed unless `ACTIVE` `CREW`)
   - `can_create_team`: `boolean`
 - `POST /api/supplier/me/teams` & `POST /api/suppliers/{id}/teams`: returns `409 TEAM_SUPPLIER_INELIGIBLE` or `409 TEAM_CAPABILITY_REQUIRED` (field `teamType`) when ineligible.
