@@ -17,6 +17,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -38,6 +40,7 @@ class PostgresUiV1BeBusinessHardeningTest {
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
     @Autowired PasswordEncoder encoder;
+    @Autowired PlatformTransactionManager transactions;
 
     @Test
     void be02_directRateCreateEditSuccessorAndSqlGuards() throws Exception {
@@ -214,13 +217,15 @@ class PostgresUiV1BeBusinessHardeningTest {
     private String token(HumanRole role, UUID supplierId) throws Exception {
         String uname = "uiv1_" + role.name().toLowerCase() + "_" + UUID.randomUUID().toString().substring(0, 8);
         UUID uid = UUID.randomUUID();
-        jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
-                VALUES (?, ?, ?, ?, 'ACTIVE')
-                """, uid, uname, encoder.encode(PW), role.name());
-        if (supplierId != null) {
-            jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", uid, supplierId);
-        }
+        new TransactionTemplate(transactions).executeWithoutResult(st -> {
+            jdbc.update("""
+                    INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                    VALUES (?, ?, ?, ?, 'ACTIVE')
+                    """, uid, uname, encoder.encode(PW), role.name());
+            if (supplierId != null) {
+                jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", uid, supplierId);
+            }
+        });
         var login = expect("POST", "/api/auth/login", null, Map.of("username", uname, "password", PW), 200);
         return login.path("accessToken").asText();
     }

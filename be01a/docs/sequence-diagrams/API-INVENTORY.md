@@ -18,6 +18,7 @@ Scope: isolated core. Route evidence is compared with Spring HandlerMapping in P
 | GET | /api/supplier/me/contracts | CatalogApi.myContracts | SUPPLIER | - | CommercialCatalog.contracts | 200 | [get-api-supplier-me-contracts.md](get-api-supplier-me-contracts.md) |
 | GET | /api/supplier/me/contracts/{contractId}/rates | CatalogApi.myRates | SUPPLIER | - | CommercialCatalog.rates | 200 | [get-api-supplier-me-contracts-contractid-rates.md](get-api-supplier-me-contracts-contractid-rates.md) |
 | POST | /api/supplier/me/contracts/{contractId}/rates | CatalogApi.proposeRate | SUPPLIER | Rate | CommercialCatalog.proposeRate | 201 | [post-api-supplier-me-contracts-contractid-rates.md](post-api-supplier-me-contracts-contractid-rates.md) |
+| PATCH | /api/supplier/me/contracts/{contractId}/rates/{rateId} | CatalogApi.editMyRate | SUPPLIER | [patch-api-supplier-me-contracts-contractid-rates-rateid.md](patch-api-supplier-me-contracts-contractid-rates-rateid.md) |
 | GET | /api/supplier/me/menus | CatalogApi.myMenus | SUPPLIER | - | SupplierContent.list | 200 | [get-api-supplier-me-menus.md](get-api-supplier-me-menus.md) |
 | POST | /api/supplier/me/menus | CatalogApi.createMenu | SUPPLIER | Menu | SupplierContent.createMenu | 201 | [post-api-supplier-me-menus.md](post-api-supplier-me-menus.md) |
 | GET | /api/supplier/me/menus/{id} | CatalogApi.myMenu | SUPPLIER | - | SupplierContent.read | 200 | [get-api-supplier-me-menus-id.md](get-api-supplier-me-menus-id.md) |

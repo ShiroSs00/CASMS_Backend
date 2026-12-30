@@ -868,7 +868,7 @@ class PostgresCatalogTest {
                 }
             });
         }));
-        assertThat(runtime).hasSize(61).isEqualTo(documented);
+        assertThat(runtime).hasSize(62).isEqualTo(documented);
         Path diagrams = Path.of("docs/sequence-diagrams");
         var lines = Files.readAllLines(diagrams.resolve("API-INVENTORY.md"));
         var indexed = new java.util.TreeSet<String>();

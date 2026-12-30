@@ -327,7 +327,7 @@ class CommercialCatalog {
                 SELECT id AS rate_id, effective_from, effective_to, status
                 FROM casms_core.contract_offering
                 WHERE offering_id = ?
-                  AND (? IS NULL OR id <> ?)
+                  AND (CAST(? AS uuid) IS NULL OR id <> CAST(? AS uuid))
                   AND status = 'APPROVED'
                   AND daterange(effective_from, effective_to, '[]') && daterange(?, ?, '[]')
                 ORDER BY effective_from, id

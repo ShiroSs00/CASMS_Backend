@@ -15603,7 +15603,7 @@
     "/api/supplier/me/contracts/{contractId}/rates/{rateId}": {
       "patch": {
         "operationId": "editMyRate",
-        "summary": "Directly edit an unreferenced DIRECT rate in-place or create a bounded future successor for a referenced/legacy rate",
+        "summary": "Directly edit an unreferenced DIRECT rate in-place or create a bounded future successor",
         "x-roles": [
           "SUPPLIER"
         ],
@@ -15615,7 +15615,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Rate updated in-place or bounded future successor created"
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "": "#/components/schemas/RateRow"
+                }
+              }
+            }
           },
           "400": {
             "description": "Invalid request",
