@@ -104,6 +104,12 @@ class CatalogApi {
         return commercial.proposeRate(actor, contractId, body);
     }
 
+    @PatchMapping("/supplier/me/contracts/{contractId}/rates/{rateId}")
+    Map<String, Object> editMyRate(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID contractId,
+                                   @PathVariable UUID rateId, @RequestBody RateEdit body) {
+        return commercial.editRate(actor, contractId, rateId, body);
+    }
+
     @GetMapping("/suppliers/{id}/contracts/{contractId}/rates")
     CatalogStore.Page internalRates(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id, @PathVariable UUID contractId, @RequestParam Map<String, String> filters) {
         return commercial.rates(actor, id, contractId, filters);

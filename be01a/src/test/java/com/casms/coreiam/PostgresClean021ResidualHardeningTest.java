@@ -57,8 +57,9 @@ class PostgresClean021ResidualHardeningTest {
         assertThat(ready0.path("planningReady").asBoolean()).isTrue();
 
         // 1. Retire commercial rate -> readiness reports RATE_NOT_APPROVED, submit blocked (422), cruise stays DRAFT, config preserved
+        long rateRev = jdbc.queryForObject("SELECT revision FROM casms_core.contract_offering WHERE id = ?", Long.class, f.rateId);
         expect("POST", "/api/suppliers/" + f.svcSupId + "/contracts/" + f.svcContractId + "/rates/" + f.rateId + "/retire",
-                f.finance, Map.of("revision", 1), 200);
+                f.finance, Map.of("revision", rateRev), 200);
         var readyAfterRateRetire = expect("GET", "/api/cruises/" + f.cruiseId + "/readiness", f.cm, null, 200);
         assertThat(readyAfterRateRetire.path("planningReady").asBoolean()).isFalse();
         assertThat(blockerCodes(readyAfterRateRetire)).contains("RATE_NOT_APPROVED");

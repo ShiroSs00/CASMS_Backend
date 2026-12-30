@@ -248,26 +248,40 @@ class PostgresCatalogTest {
         var offering = offering(owner);
         var a = approvedContract(tenant);
         var b = approvedContract(tenant);
-        var first = proposeRate(owner, a, offering, TODAY, TODAY.plusDays(7));
-        var second = proposeRate(owner, b, offering, TODAY.plusDays(7), TODAY.plusDays(14));
-        String prefix = "/api/suppliers/" + tenant + "/contracts/";
+        // BE-02 (UI-07): Concurrent direct rate creation across two active contracts only accepts one inclusive range
         var x = CompletableFuture.supplyAsync(() ->
-            status("POST", prefix + id(a) + "/rates/" + id(first) + "/approve", finance, revision(first)));
+            status("POST", OWN + "/contracts/" + id(a) + "/rates", owner, Map.of(
+                "offeringId", id(offering), "priceVnd", 300000, "commissionRate", new BigDecimal("0.20"),
+                "effectiveFrom", TODAY.toString(), "effectiveTo", TODAY.plusDays(7).toString())));
         var y = CompletableFuture.supplyAsync(() ->
-            status("POST", prefix + id(b) + "/rates/" + id(second) + "/approve", finance, revision(second)));
-        assertThat(List.of(x.join(), y.join())).containsExactlyInAnyOrder(200, 409);
+            status("POST", OWN + "/contracts/" + id(b) + "/rates", owner, Map.of(
+                "offeringId", id(offering), "priceVnd", 300000, "commissionRate", new BigDecimal("0.20"),
+                "effectiveFrom", TODAY.plusDays(7).toString(), "effectiveTo", TODAY.plusDays(14).toString())));
+        assertThat(List.of(x.join(), y.join())).containsExactlyInAnyOrder(201, 409);
 
-        var approvedId = x.join() == 200 ? id(first) : id(second);
-        assertThatThrownBy(() -> jdbc.update("update casms_core.contract_offering set price_vnd=1 where id=?",
-            UUID.fromString(approvedId))).isInstanceOf(org.springframework.dao.DataAccessException.class);
-        var approvedContract = x.join() == 200 ? id(a) : id(b);
+        var approvedContract = x.join() == 201 ? id(a) : id(b);
         assertThatThrownBy(() -> jdbc.update("update casms_core.supplier_contract set valid_to=valid_to+30 where id=?",
             UUID.fromString(approvedContract))).isInstanceOf(org.springframework.dao.DataAccessException.class);
-        var sqlA = proposeRate(owner, a, offering, TODAY.plusDays(15), TODAY.plusDays(20));
-        var sqlB = proposeRate(owner, b, offering, TODAY.plusDays(20), TODAY.plusDays(24));
+
+        // Legacy PROPOSED -> APPROVED maker-checker concurrency guard at SQL layer remains intact
+        UUID ownerUid = UUID.fromString(id(expect("GET", "/api/auth/me", owner, null, 200)));
+        UUID sqlAId = UUID.randomUUID();
+        UUID sqlBId = UUID.randomUUID();
+        jdbc.update("""
+            insert into casms_core.contract_offering(id,contract_id,supplier_id,offering_id,price_vnd,
+                commission_rate,effective_from,effective_to,status,activation_mode,proposed_by,updated_by)
+            values (?,?,?,?,300000,0.20,?,?,'PROPOSED','LEGACY_APPROVAL',?,?)
+            """, sqlAId, UUID.fromString(id(a)), tenant, UUID.fromString(id(offering)),
+            TODAY.plusDays(15), TODAY.plusDays(20), ownerUid, ownerUid);
+        jdbc.update("""
+            insert into casms_core.contract_offering(id,contract_id,supplier_id,offering_id,price_vnd,
+                commission_rate,effective_from,effective_to,status,activation_mode,proposed_by,updated_by)
+            values (?,?,?,?,300000,0.20,?,?,'PROPOSED','LEGACY_APPROVAL',?,?)
+            """, sqlBId, UUID.fromString(id(b)), tenant, UUID.fromString(id(offering)),
+            TODAY.plusDays(20), TODAY.plusDays(24), ownerUid, ownerUid);
         UUID approver = UUID.fromString(id(expect("GET", "/api/auth/me", finance, null, 200)));
-        var sqlX = CompletableFuture.supplyAsync(() -> approveRateDirectly(sqlA, approver));
-        var sqlY = CompletableFuture.supplyAsync(() -> approveRateDirectly(sqlB, approver));
+        var sqlX = CompletableFuture.supplyAsync(() -> approveRateDirectly(json.createObjectNode().put("id", sqlAId.toString()), approver));
+        var sqlY = CompletableFuture.supplyAsync(() -> approveRateDirectly(json.createObjectNode().put("id", sqlBId.toString()), approver));
         assertThat(List.of(sqlX.join(), sqlY.join())).containsExactlyInAnyOrder(true, false);
     }
 
@@ -854,7 +868,7 @@ class PostgresCatalogTest {
                 }
             });
         }));
-        assertThat(runtime).hasSize(61).isEqualTo(documented);
+        assertThat(runtime).hasSize(62).isEqualTo(documented);
         Path diagrams = Path.of("docs/sequence-diagrams");
         var lines = Files.readAllLines(diagrams.resolve("API-INVENTORY.md"));
         var indexed = new java.util.TreeSet<String>();

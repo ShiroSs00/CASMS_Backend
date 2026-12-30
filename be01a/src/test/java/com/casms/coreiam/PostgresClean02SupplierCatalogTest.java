@@ -283,8 +283,9 @@ class PostgresClean02SupplierCatalogTest {
         assertThat(termErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
         assertThat(termErr.path("blockers").get(0).path("entityId").asText()).isEqualTo(cruiseId.toString());
 
+        long rateFutureRev = jdbc.queryForObject("SELECT revision FROM casms_core.contract_offering WHERE id = ?", Long.class, rateFutureId);
         var rateRetireErr = expect("POST", "/api/suppliers/" + svcId + "/contracts/" + kFutureId + "/rates/" + rateFutureId + "/retire",
-                finance, Map.of("revision", 1), 409);
+                finance, Map.of("revision", rateFutureRev), 409);
         assertThat(rateRetireErr.path("code").asText()).isEqualTo("OPERATIONAL_BLOCKER");
 
         var offRetireErr = expect("POST", "/api/supplier/me/offerings/" + offId + "/retire",
@@ -313,7 +314,7 @@ class PostgresClean02SupplierCatalogTest {
         // Once cruise is COMPLETED, historical dependency does NOT block retiring offering/rate/contract
         jdbc.update("UPDATE casms_core.cruise SET status = 'COMPLETED' WHERE id = ?", cruiseId);
         expect("POST", "/api/suppliers/" + svcId + "/contracts/" + kFutureId + "/rates/" + rateFutureId + "/retire",
-                finance, Map.of("revision", 1), 200);
+                finance, Map.of("revision", rateFutureRev), 200);
         expect("POST", "/api/supplier/me/offerings/" + offId + "/retire",
                 svcUser, Map.of("revision", 1), 200);
     }
