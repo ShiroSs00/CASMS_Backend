@@ -3241,9 +3241,12 @@ class CruisePlanningService {
                     WHERE cc.cruise_id = ?
                       AND NOT EXISTS (
                           SELECT 1 FROM casms_core.booking_room br
-                          WHERE br.cruise_cabin_id = cc.id AND br.allocation_status IN ('HELD','CONFIRMED')
+                          JOIN casms_core.booking b ON b.id = br.booking_id
+                          WHERE br.cruise_cabin_id = cc.id
+                            AND br.allocation_status IN ('HELD','CONFIRMED')
+                            AND NOT (b.booking_status = 'PENDING_PAYMENT' AND b.hold_expires_at <= ?)
                       )
-                    """, Integer.class, cruiseId);
+                    """, Integer.class, cruiseId, evalNowTs);
             if (minAvailCabinOcc != null && remainingPaxCap >= minAvailCabinOcc) {
                 // Verify at least 1 active service package has remaining shared-offering capacity >= minAvailCabinOcc
                 for (var p : pkgs) {

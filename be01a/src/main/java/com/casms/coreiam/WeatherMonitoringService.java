@@ -377,7 +377,7 @@ class WeatherMonitoringService {
                                 ? "PORT_ONLY: phủ đủ " + sampleHours.size() + " mốc giờ trong khoảng lưu cảng."
                                 : (availCount > 0
                                     ? "PORT_ONLY_PARTIAL: phủ " + availCount + "/" + sampleHours.size() + " mốc giờ."
-                                    : "PORT_ONLY_UNAVAILABLE: không có dữ liệu dự báo khả dụng.");
+                                    : "Chưa có dữ liệu dự báo thời tiết khả dụng tại khu vực cảng.");
 
                         // Coalesce hazardous samples across the entire stay by hazardType
                         Map<String, CoalescedEpisode> episodes = coalesceHazardEpisodes(slotResults);
@@ -978,8 +978,9 @@ class WeatherMonitoringService {
         List<ScreeningHit> hits = new ArrayList<>();
         if (!"AVAILABLE".equals(res.availabilityStatus())) {
             if ("UNAVAILABLE".equals(res.availabilityStatus()) || "STALE".equals(res.availabilityStatus())) {
+                String statusLabel = "UNAVAILABLE".equals(res.availabilityStatus()) ? "không khả dụng" : "đã cũ";
                 hits.add(new ScreeningHit("FORECAST_DATA_GAP", "INFO",
-                        "Thiếu hoặc cũ dữ liệu dự báo (" + res.availabilityStatus() + "): "
+                        "Dữ liệu dự báo thời tiết " + statusLabel + ": "
                                 + (res.sourceWarning() == null ? "cần kiểm tra nguồn chính thức." : res.sourceWarning())));
             }
             return hits;
@@ -994,22 +995,22 @@ class WeatherMonitoringService {
         if (code != null && THUNDERSTORM_WMO_CODES.contains(code.intValue())) {
             hits.add(new ScreeningHit("MODEL_THUNDERSTORM_INDICATED", "CRITICAL",
                     "Mô hình dự báo có dông/sét theo mã WMO chính thức (" + code.intValue()
-                            + "). Cần OPS đối chiếu bản tin chính thức (không tự kết luận SAFE/UNSAFE)."));
+                            + "). Cần bộ phận điều hành đối chiếu bản tin chính thức trước khi đánh giá an toàn."));
         }
         if (wave != null && wave >= waveCriticalMeters) {
             hits.add(new ScreeningHit("MODEL_HIGH_WAVE_INDICATED", "CRITICAL",
-                    "Mô hình dự báo sóng lớn (" + wave + " m >= ngưỡng sàng lọc " + waveCriticalMeters + " m). Cần OPS xem xét."));
+                    "Mô hình dự báo sóng lớn (" + wave + " m >= ngưỡng sàng lọc " + waveCriticalMeters + " m). Cần bộ phận điều hành xem xét."));
         } else if (wave != null && wave >= waveHighMeters) {
             hits.add(new ScreeningHit("MODEL_HIGH_WAVE_INDICATED", "HIGH",
-                    "Mô hình dự báo sóng cao (" + wave + " m >= ngưỡng sàng lọc " + waveHighMeters + " m). Cần OPS xem xét."));
+                    "Mô hình dự báo sóng cao (" + wave + " m >= ngưỡng sàng lọc " + waveHighMeters + " m). Cần bộ phận điều hành xem xét."));
         }
         if (gust != null && gust >= windGustHighKmh) {
             hits.add(new ScreeningHit("MODEL_STRONG_WIND_INDICATED", "HIGH",
-                    "Mô hình dự báo gió giật mạnh (" + gust + " km/h >= ngưỡng sàng lọc " + windGustHighKmh + " km/h). Cần OPS xem xét."));
+                    "Mô hình dự báo gió giật mạnh (" + gust + " km/h >= ngưỡng sàng lọc " + windGustHighKmh + " km/h). Cần bộ phận điều hành xem xét."));
         }
         if (precip != null && precip >= precipHighMm) {
             hits.add(new ScreeningHit("MODEL_HEAVY_PRECIPITATION_INDICATED", "HIGH",
-                    "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần OPS xem xét."));
+                    "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần bộ phận điều hành xem xét."));
         }
         return hits;
     }

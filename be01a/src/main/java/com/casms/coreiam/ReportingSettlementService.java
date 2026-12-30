@@ -60,7 +60,9 @@ class ReportingSettlementService {
     CruiseCostVerificationView submitActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostSubmitRequest req) {
         store.authorize(actor, OPERATIONS_MANAGER);
         if (req == null || req.actualVnd() == null || req.actualVnd() < 0
-                || req.evidenceRef() == null || req.evidenceRef().isBlank()) {
+                || req.evidenceRef() == null || req.evidenceRef().isBlank()
+                || req.evidenceRef().trim().length() > 500
+                || (req.note() != null && req.note().trim().length() > 500)) {
             throw error(BAD_REQUEST);
         }
         // BE-14 + C06-F11: Consistent lock order (cruise -> cruise_cost), IN_PROGRESS/COMPLETED only, block if settled
@@ -102,7 +104,8 @@ class ReportingSettlementService {
     @Transactional
     CruiseCostVerificationView verifyActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostVerifyRequest req) {
         store.authorize(actor, FINANCE_OFFICER);
-        if (req == null || req.revision() == null) throw error(BAD_REQUEST);
+        if (req == null || req.revision() == null
+                || (req.note() != null && req.note().trim().length() > 500)) throw error(BAD_REQUEST);
         var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
         store.revision(cost, req.revision());
         String prevStatus = string(cost, "verification_status");
@@ -127,7 +130,8 @@ class ReportingSettlementService {
     @Transactional
     CruiseCostVerificationView returnActualCost(CorePrincipal actor, UUID cruiseId, UUID costId, ActualCostReturnRequest req) {
         store.authorize(actor, FINANCE_OFFICER);
-        if (req == null || req.revision() == null || req.reason() == null || req.reason().isBlank()) {
+        if (req == null || req.revision() == null || req.reason() == null || req.reason().isBlank()
+                || req.reason().trim().length() > 500) {
             throw error(BAD_REQUEST);
         }
         var cost = store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ? AND cruise_id = ? FOR UPDATE", costId, cruiseId);
@@ -480,7 +484,9 @@ class ReportingSettlementService {
     SupplierSettlementView recordSettlementPayment(CorePrincipal actor, UUID settlementId, SettlementPaymentRequest req) {
         store.authorize(actor, FINANCE_OFFICER);
         if (req == null || req.clientPaymentId() == null || req.amountVnd() == null || req.amountVnd() <= 0
-                || req.paymentDate() == null || req.evidenceRef() == null || req.evidenceRef().isBlank()) {
+                || req.paymentDate() == null || req.evidenceRef() == null || req.evidenceRef().isBlank()
+                || req.evidenceRef().trim().length() > 500
+                || (req.note() != null && req.note().trim().length() > 500)) {
             throw error(BAD_REQUEST);
         }
         // C06-F06: Reject future payment dates as already paid
@@ -539,7 +545,8 @@ class ReportingSettlementService {
     SupplierSettlementView addSettlementAdjustment(CorePrincipal actor, UUID settlementId, SettlementAdjustmentRequest req) {
         store.authorize(actor, FINANCE_OFFICER);
         if (req == null || req.revision() == null || req.amountVnd() == null || req.amountVnd() == 0
-                || req.reason() == null || req.reason().isBlank()) {
+                || req.reason() == null || req.reason().isBlank()
+                || req.reason().trim().length() > 500) {
             throw error(BAD_REQUEST);
         }
         // BE-08: Consistent lock ordering (cruise FOR UPDATE -> supplier_settlement FOR UPDATE) to prevent AB-BA deadlocks
@@ -555,13 +562,18 @@ class ReportingSettlementService {
         long newApproved = longVal(s, "payable_amount_vnd") + newAdj;
         if (newApproved < 0) throw error(CONFLICT);
         Instant now = clock.now();
+        String trimmedReason = req.reason().trim();
+        String adjDesc = "Adjustment: " + trimmedReason;
+        if (adjDesc.length() > 300) {
+            adjDesc = adjDesc.substring(0, 300);
+        }
         store.jdbc.update("""
                 INSERT INTO casms_core.supplier_settlement_line(
                     id, settlement_id, source_type, source_ref_id, description,
                     gross_vnd, commission_vnd, payable_vnd, adjustment_reason, created_by, created_at)
                 VALUES (?, ?, 'ADJUSTMENT', NULL, ?, 0, 0, ?, ?, ?, ?)
-                """, UUID.randomUUID(), settlementId, "Adjustment: " + req.reason().trim(),
-                req.amountVnd(), req.reason().trim(), actor.id(), Timestamp.from(now));
+                """, UUID.randomUUID(), settlementId, adjDesc,
+                req.amountVnd(), trimmedReason, actor.id(), Timestamp.from(now));
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.supplier_settlement
                 SET adjustment_amount_vnd = ?, approved_amount_vnd = ?, updated_at = ?, revision = revision + 1

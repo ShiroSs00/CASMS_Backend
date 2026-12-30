@@ -53,7 +53,8 @@ class TripOperationsService {
     @Transactional
     CruiseLifecycleView startCruise(CorePrincipal actor, UUID cruiseId, LifecycleCommand cmd) {
         store.authorize(actor, OPERATIONS_MANAGER);
-        if (cmd == null || cmd.revision() == null) throw error(BAD_REQUEST);
+        if (cmd == null || cmd.revision() == null
+                || (cmd.note() != null && cmd.note().trim().length() > 400)) throw error(BAD_REQUEST);
 
         store.jdbc.queryForObject(
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-cruise-inventory:' || ?, 0))",
@@ -89,7 +90,8 @@ class TripOperationsService {
     @Transactional
     CruiseLifecycleView completeCruise(CorePrincipal actor, UUID cruiseId, LifecycleCommand cmd) {
         store.authorize(actor, OPERATIONS_MANAGER);
-        if (cmd == null || cmd.revision() == null) throw error(BAD_REQUEST);
+        if (cmd == null || cmd.revision() == null
+                || (cmd.note() != null && cmd.note().trim().length() > 400)) throw error(BAD_REQUEST);
 
         store.jdbc.queryForObject(
                 "SELECT pg_advisory_xact_lock(hashtextextended('casms-cruise-inventory:' || ?, 0))",
@@ -308,7 +310,8 @@ class TripOperationsService {
 
     @Transactional
     UsageReversalView reverseServiceUsage(CorePrincipal actor, String deviceToken, UUID usageId, UsageReversalRequest req) {
-        if (req == null || req.clientReversalId() == null || req.reason() == null || req.reason().isBlank()) {
+        if (req == null || req.clientReversalId() == null || req.reason() == null || req.reason().isBlank()
+                || req.reason().trim().length() > 400) {
             throw error(BAD_REQUEST);
         }
         UUID actorUserId = null;
