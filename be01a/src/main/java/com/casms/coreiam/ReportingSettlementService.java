@@ -1687,7 +1687,7 @@ class ReportingSettlementService {
 
         String sql = """
                 WITH comm_base AS (
-                    SELECT bos.supplier_id, b.cruise_id, 'COMMERCIAL_OFFERING'::text AS settlement_type,
+                    SELECT bos.supplier_id, b.cruise_id, 'COMMERCIAL'::text AS settlement_type,
                            coalesce(sum(bos.supplier_payable_total_vnd), 0)::bigint AS base_vnd
                     FROM casms_core.booking_offering_snapshot bos
                     JOIN casms_core.booking b ON b.id = bos.booking_id
@@ -1728,30 +1728,6 @@ class ReportingSettlementService {
                     LEFT JOIN pay_agg pa ON pa.settlement_id = ss.id
                     WHERE true
                 """ + supWhereSs + cruiseClause + """
-                ),
-                sync_block AS (
-                    SELECT css.cruise_id, css.sync_status, css.source_inventory_status
-                    FROM casms_core.cruise_sync_state css
-                ),
-                review_block AS (
-                    SELECT cruise_id, count(*)::int AS open_reviews
-                    FROM casms_core.offline_event_inbox
-                    WHERE status = 'NEEDS_REVIEW'
-                    GROUP BY cruise_id
-                ),
-                recon_block AS (
-                    SELECT b.cruise_id, count(*)::int AS open_recons
-                    FROM casms_core.payment_reconciliation pr
-                    JOIN casms_core.booking b ON b.id = pr.booking_id
-                    WHERE pr.status IN ('OPEN', 'REFUND_PENDING')
-                    GROUP BY b.cruise_id
-                ),
-                cost_block AS (
-                    SELECT cruise_id,
-                           count(*) FILTER (WHERE verification_status <> 'VERIFIED' OR actual_vnd IS NULL)::int AS unverified_costs,
-                           count(*)::int AS total_costs
-                    FROM casms_core.cruise_cost
-                    GROUP BY cruise_id
                 )
                 SELECT coalesce(b.supplier_id, s.supplier_id) AS supplier_id,
                        coalesce(b.cruise_id, s.cruise_id) AS cruise_id,
@@ -1762,26 +1738,18 @@ class ReportingSettlementService {
                        s.settlement_id, s.settlement_code, s.settlement_status,
                        coalesce(s.adjustment_amount_vnd, 0)::bigint AS adjustment_vnd,
                        coalesce(s.approved_amount_vnd, 0)::bigint AS approved_vnd,
-                       coalesce(s.paid_vnd, 0)::bigint AS paid_vnd,
-                       sb.sync_status, sb.source_inventory_status,
-                       coalesce(rb.open_reviews, 0) AS open_reviews,
-                       coalesce(rcb.open_recons, 0) AS open_recons,
-                       coalesce(cb.unverified_costs, 0) AS unverified_costs,
-                       coalesce(cb.total_costs, 0) AS total_costs
+                       coalesce(s.paid_vnd, 0)::bigint AS paid_vnd
                 FROM base_grains b
                 FULL OUTER JOIN ss_grains s
                   ON b.supplier_id = s.supplier_id
                  AND b.cruise_id = s.cruise_id
                  AND b.settlement_type = s.settlement_type
                 JOIN casms_core.cruise c ON c.id = coalesce(b.cruise_id, s.cruise_id)
-                LEFT JOIN sync_block sb ON sb.cruise_id = c.id
-                LEFT JOIN review_block rb ON rb.cruise_id = c.id
-                LEFT JOIN recon_block rcb ON rcb.cruise_id = c.id
-                LEFT JOIN cost_block cb ON cb.cruise_id = c.id
                 ORDER BY c.departure_at DESC, c.code, coalesce(b.settlement_type, s.settlement_type)
                 """;
 
         var rows = store.jdbc.queryForList(sql, sqlParams.toArray());
+        Map<UUID, SettlementReadinessView> readinessCache = new HashMap<>();
         List<SupplierObligationGrain> out = new ArrayList<>(rows.size());
         for (var r : rows) {
             UUID sid = uuid(r, "supplier_id");
@@ -1844,26 +1812,20 @@ class ReportingSettlementService {
             } else if ("COMPLETED".equals(cStatus)) {
                 pending = baseVnd;
                 progress = "NOT_PAYABLE";
-                String syncSt = string(r, "sync_status");
-                String invSt = string(r, "source_inventory_status");
-                int openRev = intVal(r, "open_reviews");
-                int openRec = intVal(r, "open_recons");
-                int unvCosts = intVal(r, "unverified_costs");
-                int totCosts = intVal(r, "total_costs");
-                if (syncSt == null || (!"LEGACY_PRE_V36".equals(invSt) && !"CLOSED".equals(syncSt))) {
-                    obligationStatus = "AWAITING_SYNC";
-                    blocker = syncSt == null ? "MISSING_SYNC_STATE" : "VOYAGE_SYNC_NOT_CLOSED:" + syncSt;
-                } else if (openRev > 0) {
-                    obligationStatus = "REVIEW_BLOCKED";
-                    blocker = "OPEN_OFFLINE_REVIEWS:" + openRev;
-                } else if (openRec > 0) {
-                    obligationStatus = "REVIEW_BLOCKED";
-                    blocker = "OPEN_PAYMENT_RECONCILIATIONS:" + openRec;
-                } else if (totCosts == 0 || unvCosts > 0) {
-                    obligationStatus = "REVIEW_BLOCKED";
-                    blocker = "UNVERIFIED_COSTS:" + unvCosts;
-                } else {
+                // R02: Single canonical settlement readiness source of truth (expected offline sources,
+                // zero-source confirmation, sync closure, offline reviews, payment recons, mandatory/unverified costs)
+                SettlementReadinessView readiness = readinessCache.computeIfAbsent(
+                        cid, this::evaluateSettlementReadinessInternal);
+                if (readiness.ready()) {
                     obligationStatus = "ELIGIBLE_UNSETTLED";
+                } else {
+                    String firstBlocker = readiness.blockingIssues().getFirst();
+                    blocker = firstBlocker;
+                    boolean syncBlocker = firstBlocker.startsWith("MISSING_EXPECTED_OFFLINE_SOURCES")
+                            || firstBlocker.startsWith("MISSING_SYNC_STATE")
+                            || firstBlocker.startsWith("ZERO_SOURCES_NOT_CONFIRMED")
+                            || firstBlocker.startsWith("VOYAGE_SYNC_NOT_CLOSED");
+                    obligationStatus = syncBlocker ? "AWAITING_SYNC" : "REVIEW_BLOCKED";
                 }
             } else {
                 obligationStatus = "CANCELLED_NO_NEW_OBLIGATION";

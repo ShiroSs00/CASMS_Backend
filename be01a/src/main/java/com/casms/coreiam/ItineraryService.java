@@ -646,22 +646,20 @@ class ItineraryService {
                     for (var stop : stops) {
                         if (!stop.shoreAccessApplicable()
                                 || stop.earliestDisembarkAt() == null
-                                || stop.allAboardDeadlineAt() == null) {
+                                || stop.allAboardDeadlineAt() == null
+                                || !stop.allAboardDeadlineAt().isAfter(stop.earliestDisembarkAt())) {
                             continue;
                         }
                         var matchingOfferings = ownOfferings.stream()
-                                .filter(o -> stop.portId().equals(o.portId())).toList();
+                                .filter(o -> stop.portId().equals(o.portId())
+                                        && (o.capacity() == null || o.capacity() > 0))
+                                .toList();
                         if (matchingOfferings.isEmpty()) {
                             continue;
                         }
                         hasEligibleStop = true;
                         LocalDate startDate = stop.earliestDisembarkAt().atZone(VN_ZONE).toLocalDate();
-                        // End-exclusive midnight handling (if allAboardDeadlineAt is 00:00 VN, inclusive date is previous day)
-                        var endZdt = stop.allAboardDeadlineAt().atZone(VN_ZONE);
-                        LocalDate endDate = (endZdt.toLocalTime().equals(java.time.LocalTime.MIDNIGHT)
-                                && endZdt.toLocalDate().isAfter(startDate))
-                                ? endZdt.toLocalDate().minusDays(1)
-                                : endZdt.toLocalDate();
+                        LocalDate endDate = stop.allAboardDeadlineAt().minusNanos(1000).atZone(VN_ZONE).toLocalDate();
                         for (var off : matchingOfferings) {
                             int cov = countInt("""
                                     SELECT count(*) FROM casms_core.contract_offering co
@@ -670,7 +668,9 @@ class ItineraryService {
                                       AND co.status = 'APPROVED' AND sc.status = 'ACTIVE'
                                       AND sc.valid_from <= ? AND sc.valid_to >= ?
                                       AND co.effective_from <= ? AND co.effective_to >= ?
-                                    """, off.offeringId(), supId, startDate, endDate, startDate, endDate);
+                                      AND greatest(sc.valid_from, co.effective_from) <= least(sc.valid_to, co.effective_to)
+                                    """, off.offeringId(), supId, Date.valueOf(endDate), Date.valueOf(startDate),
+                                    Date.valueOf(endDate), Date.valueOf(startDate));
                             if (cov > 0) {
                                 hasCoveringRate = true;
                                 break;
@@ -688,25 +688,8 @@ class ItineraryService {
                 }
                 var activeConfs = confs.stream().filter(x -> "CONFIRMED".equals(x.status())).toList();
                 if (!activeConfs.isEmpty()) {
-                    boolean anyRevocable = false;
-                    for (var conf : activeConfs) {
-                        int dependentWindows = countInt("""
-                                SELECT count(*) FROM casms_core.offering_window ow
-                                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
-                                WHERE ow.cruise_id = ? AND ow.cruise_port_id = ? AND co.offering_id = ?
-                                  AND NOT EXISTS (
-                                    SELECT 1 FROM casms_core.shore_trip_confirmation alt
-                                    WHERE alt.cruise_id = ow.cruise_id AND alt.cruise_port_id = ow.cruise_port_id
-                                      AND alt.offering_id = co.offering_id AND alt.status = 'CONFIRMED'
-                                      AND alt.id <> ?
-                                      AND alt.confirmed_starts_at <= ow.starts_at AND alt.confirmed_ends_at >= ow.ends_at
-                                  )
-                                """, cid, conf.cruisePortId(), conf.offeringId(), conf.id());
-                        if (dependentWindows == 0) {
-                            anyRevocable = true;
-                            break;
-                        }
-                    }
+                    boolean anyRevocable = activeConfs.stream().anyMatch(conf ->
+                            isShoreConfirmationRevocable(cid, conf.id(), conf.cruisePortId(), conf.offeringId()));
                     if (anyRevocable) {
                         actions.add("CAN_REVOKE");
                     } else {
@@ -955,6 +938,15 @@ class ItineraryService {
                 """, confirmationId, cruiseId));
 
         // Ensure revoking does not invalidate any persisted offering_window without alternative availability
+        if (!isShoreConfirmationRevocable(cruiseId, confirmationId, stopId, offeringId)) {
+            throw error(CONFLICT);
+        }
+        Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
+        if (rev != null) CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
+        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", confirmationId));
+    }
+
+    private boolean isShoreConfirmationRevocable(UUID cruiseId, UUID confirmationId, UUID stopId, UUID offeringId) {
         var windows = store.jdbc.queryForList("""
                 SELECT ow.id, ow.cruise_offering_id, ow.cruise_port_id, ow.starts_at, ow.ends_at, ow.capacity
                 FROM casms_core.offering_window ow
@@ -964,14 +956,13 @@ class ItineraryService {
         for (var w : windows) {
             var issues = validateOfferingWindowRules(
                     cruiseId, uuid(w, "cruise_offering_id"), uuid(w, "cruise_port_id"),
-                    instant(w, "starts_at"), instant(w, "ends_at"), integer(w, "capacity"), uuid(w, "id"));
+                    instant(w, "starts_at"), instant(w, "ends_at"), integer(w, "capacity"),
+                    uuid(w, "id"), confirmationId);
             if (issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)) {
-                throw error(CONFLICT);
+                return false;
             }
         }
-        Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
-        if (rev != null) CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
-        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", confirmationId));
+        return true;
     }
 
     private ShoreTripConfirmationView toShoreConfirmation(Map<String, Object> r) {
@@ -1898,6 +1889,13 @@ class ItineraryService {
     List<FeasibilityIssue> validateOfferingWindowRules(
             UUID cruiseId, UUID cruiseOfferingId, UUID cruisePortId,
             Instant startsAt, Instant endsAt, int capacity, UUID excludeWindowId) {
+        return validateOfferingWindowRules(cruiseId, cruiseOfferingId, cruisePortId,
+                startsAt, endsAt, capacity, excludeWindowId, null);
+    }
+
+    List<FeasibilityIssue> validateOfferingWindowRules(
+            UUID cruiseId, UUID cruiseOfferingId, UUID cruisePortId,
+            Instant startsAt, Instant endsAt, int capacity, UUID excludeWindowId, UUID excludeConfirmationId) {
         List<FeasibilityIssue> issues = new ArrayList<>();
         var cruise = store.one("SELECT departure_at, return_at, ship_id FROM casms_core.cruise WHERE id = ?", cruiseId);
         Instant dep = instant(cruise, "departure_at");
@@ -2057,8 +2055,10 @@ class ItineraryService {
                         FROM casms_core.shore_trip_confirmation
                         WHERE cruise_id = ? AND cruise_port_id = ? AND offering_id = ?
                           AND status = 'CONFIRMED'
+                          AND (CAST(? AS uuid) IS NULL OR id <> CAST(? AS uuid))
                         ORDER BY confirmed_starts_at ASC
-                        """, cruiseId, cruisePortId, uuid(co, "offering_id"));
+                        """, cruiseId, cruisePortId, uuid(co, "offering_id"),
+                        excludeConfirmationId, excludeConfirmationId);
                 boolean hasTripConfirmation = tripConfRows.stream().anyMatch(tc ->
                         !startsAt.isBefore(instant(tc, "confirmed_starts_at"))
                                 && !endsAt.isAfter(instant(tc, "confirmed_ends_at"))
