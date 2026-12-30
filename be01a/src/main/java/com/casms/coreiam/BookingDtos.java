@@ -41,7 +41,15 @@ final class BookingDtos {
                                 String nationality, String passengerStatus, String checkinStatus) {}
     record PaymentInstructionView(UUID id, String provider, String bankName, String accountNumberMasked,
                                   String accountName, String paymentReference, long expectedAmountVnd,
-                                  String currency, String qrUrl, Instant expiresAt, String status) {}
+                                  String currency, String qrUrl, Instant expiresAt, String status,
+                                  String accountNumber) {
+        PaymentInstructionView(UUID id, String provider, String bankName, String accountNumberMasked,
+                               String accountName, String paymentReference, long expectedAmountVnd,
+                               String currency, String qrUrl, Instant expiresAt, String status) {
+            this(id, provider, bankName, accountNumberMasked, accountName, paymentReference,
+                    expectedAmountVnd, currency, qrUrl, expiresAt, status, null);
+        }
+    }
 
     record BookingDetail(UUID id, String bookingCode, UUID cruiseId, UUID bookerUserId,
                          UUID servicePackageId, String packageCode, String packageName,

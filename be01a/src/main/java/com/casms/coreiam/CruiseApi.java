@@ -203,6 +203,12 @@ class CruiseApi {
         return service.assignTeam(actor, id, body);
     }
 
+    @PutMapping("/cruises/{id}/teams/batch")
+    List<CruiseTeamView> assignTeamsBatch(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,
+                                          @RequestBody List<CruiseTeamInput> body) {
+        return service.assignTeamsBatch(actor, id, body);
+    }
+
     @DeleteMapping("/cruises/{id}/teams/{teamRole}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void deleteTeam(@AuthenticationPrincipal CorePrincipal actor, @PathVariable UUID id,

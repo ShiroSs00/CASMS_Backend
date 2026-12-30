@@ -455,7 +455,11 @@ class TripOperationsService {
                 ((Number) updated.get("actual_vnd")).longValue(),
                 string(updated, "derived_source"),
                 string(updated, "verification_status"),
-                ((Number) updated.get("revision")).longValue());
+                ((Number) updated.get("revision")).longValue(),
+                string(updated, "return_reason"),
+                instant(updated, "returned_at"),
+                string(updated, "evidence_ref"),
+                instant(updated, "verified_at"));
     }
 
     @Transactional(readOnly = true)

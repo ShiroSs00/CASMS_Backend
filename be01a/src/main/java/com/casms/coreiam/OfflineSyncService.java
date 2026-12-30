@@ -175,7 +175,12 @@ class OfflineSyncService {
     @Transactional
     CruiseSyncStatusView confirmZeroSources(CorePrincipal actor, UUID cruiseId, ZeroSourceConfirmRequest req) {
         store.authorize(actor, OPERATIONS_MANAGER);
-        if (req == null || req.note() == null || req.note().isBlank()) throw error(BAD_REQUEST);
+        if (req == null || req.note() == null || req.note().isBlank() || req.note().trim().length() > 500) {
+            throw error(BAD_REQUEST);
+        }
+        if (isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
+        }
         // Canonical lock order: cruise row FIRST
         var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         long finalizedStl = store.jdbc.queryForObject(
@@ -724,7 +729,12 @@ class OfflineSyncService {
         if (actor.role() == SHIP_MANAGER) {
             fleet.authorizeShip(actor, uuid(cruise, "ship_id"));
         }
-        if (req == null || req.note() == null || req.note().isBlank()) throw error(BAD_REQUEST);
+        if (req == null || req.note() == null || req.note().isBlank() || req.note().trim().length() > 500) {
+            throw error(BAD_REQUEST);
+        }
+        if (isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
+        }
         var src = store.one("SELECT * FROM casms_core.cruise_sync_source WHERE id = ? AND cruise_id = ? FOR UPDATE",
                 sourceId, cruiseId);
         if ("RECONCILED".equals(string(src, "source_status"))) {

@@ -308,6 +308,7 @@ public class AccountService {
 
         String selectSql = """
                 SELECT u.id, u.username, u.role, u.status, u.contact_email,
+                       (u.password_hash IS NOT NULL) AS has_password,
                        b.supplier_id, s.status AS supplier_status,
                        (SELECT count(*) FROM casms_core.ship_manager_assignment sma
                         WHERE sma.manager_user_id = u.id AND sma.assignment_status = 'ACTIVE') AS active_ship_count,
@@ -330,7 +331,9 @@ public class AccountService {
                 rs.getInt("active_ship_count"),
                 rs.getInt("active_cruise_count"),
                 rs.getString("contact_email"),
-                List.of()
+                List.of(),
+                !rs.getBoolean("has_password"),
+                rs.getBoolean("has_password")
         ), pageParams.toArray());
 
         Map<UUID, List<String>> capsByUser = loadFleetCapabilitiesForUsers(
@@ -339,7 +342,8 @@ public class AccountService {
                 .map(u -> new AdminUserSummary(
                         u.id(), u.username(), u.role(), u.status(), u.supplierId(), u.supplierStatus(),
                         u.activeShipAssignmentCount(), u.activeCruiseAssignmentCount(), u.email(),
-                        capsByUser.getOrDefault(u.id(), List.of())))
+                        capsByUser.getOrDefault(u.id(), List.of()),
+                        u.neverActivated(), u.hasPassword()))
                 .toList();
 
         return new AdminUserPage(items, total == null ? 0L : total, page, size);
@@ -872,7 +876,18 @@ public class AccountService {
             int activeShipAssignmentCount,
             int activeCruiseAssignmentCount,
             String email,
-            List<String> fleetCapabilities) {}
+            List<String> fleetCapabilities,
+            boolean neverActivated,
+            boolean hasPassword) {
+        public AdminUserSummary(
+                UUID id, String username, HumanRole role, String status, UUID supplierId,
+                String supplierStatus, int activeShipAssignmentCount, int activeCruiseAssignmentCount,
+                String email, List<String> fleetCapabilities) {
+            this(id, username, role, status, supplierId, supplierStatus,
+                    activeShipAssignmentCount, activeCruiseAssignmentCount, email, fleetCapabilities,
+                    false, true);
+        }
+    }
 
     public record AdminUserPage(
             List<AdminUserSummary> items,

@@ -55,14 +55,6 @@ class CoreApi {
         if (request == null) {
             return "unknown";
         }
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            int comma = xff.indexOf(',');
-            String first = comma > 0 ? xff.substring(0, comma).trim() : xff.trim();
-            if (!first.isEmpty()) {
-                return first;
-            }
-        }
         String remote = request.getRemoteAddr();
         return (remote == null || remote.isBlank()) ? "unknown" : remote;
     }
@@ -166,6 +158,30 @@ class CoreApiErrors {
                 bad.put("field", "itinerarySnapshot");
                 bad.put("message", "itinerarySnapshot must be a JSON array.");
                 return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(bad);
+            }
+            if (msg.contains("Signed contract is required for submission")) {
+                return structuredConflict("CONTRACT_SIGNATURE_REQUIRED", "signedOn",
+                        "Signed contract is required for submission.");
+            }
+            if (msg.contains("Submitted or referenced contract terms cannot change")) {
+                return structuredConflict("CONTRACT_TERMS_LOCKED", null,
+                        "Submitted or referenced contract terms cannot change.");
+            }
+            if (msg.contains("Supplier capability is in use")) {
+                return structuredConflict("SUPPLIER_CAPABILITY_IN_USE", "capabilities",
+                        "Supplier capability is in use by existing offerings or teams.");
+            }
+            if (msg.contains("Rate is ineligible or overlaps an approved rate")) {
+                return structuredConflict("RATE_INELIGIBLE_OR_OVERLAPPING", "effectiveFrom",
+                        "Rate is ineligible or overlaps an approved rate.");
+            }
+            if (msg.contains("Retire current supplier business resources first")) {
+                return structuredConflict("SUPPLIER_HAS_ACTIVE_RESOURCES", "status",
+                        "Retire current supplier business resources first.");
+            }
+            if (msg.contains("Menu requires current approved dates")) {
+                return structuredConflict("MENU_DATES_REQUIRE_APPROVED_RATE", "effectiveFrom",
+                        "Menu requires current approved dates.");
             }
             LOG.warn("Unmapped DataIntegrityViolationException -> 409: {}", msg);
         } else {

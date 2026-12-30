@@ -14608,6 +14608,20 @@
         }
       }
     },
+    "/api/cruises/{id}/teams/batch": {
+      "put": {
+        "operationId": "assignTeamsBatch",
+        "summary": "Assign SHIP_CREW and HOUSEKEEPING_CREW teams atomically in one transaction",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/api/cruises/{id}/teams/{teamRole}": {
       "delete": {
         "summary": "Remove/reset rental team and derived management cost in DRAFT cruise (If-Match required)",
