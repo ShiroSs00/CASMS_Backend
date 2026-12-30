@@ -76,13 +76,21 @@ final class CruiseDtos {
                           int headcountInfo, int billableDays, long dayRateVnd, long totalCostVnd,
                           LocalDate validFrom, LocalDate validTo, boolean frozen) {}
     record CruiseOfferingInput(UUID offeringId, UUID placementId, UUID rateId, UUID menuId, CoverageMode coverageMode) {}
-    record CruiseOfferingPatch(UUID placementId, UUID rateId, UUID menuId, CoverageMode coverageMode) {}
+    record CruiseOfferingPatch(UUID placementId, UUID rateId, UUID menuId, CoverageMode coverageMode, Boolean clearMenu) {
+        CruiseOfferingPatch(UUID placementId, UUID rateId, UUID menuId, CoverageMode coverageMode) {
+            this(placementId, rateId, menuId, coverageMode, null);
+        }
+    }
     record CruiseOfferingView(UUID id, UUID offeringId, UUID placementId, String sourceKind,
                               UUID supplierId, UUID contractId, UUID rateId, UUID menuId,
                               String offeringName, long pricePerPassengerVnd, BigDecimal commissionRate,
                               CoverageMode coverageMode, boolean frozen) {}
     record OfferingWindowInput(UUID cruisePortId, Integer seq, Instant startsAt, Instant endsAt, Integer capacity) {}
-    record OfferingWindowPatch(UUID cruisePortId, Integer seq, Instant startsAt, Instant endsAt, Integer capacity) {}
+    record OfferingWindowPatch(UUID cruisePortId, Integer seq, Instant startsAt, Instant endsAt, Integer capacity, Boolean clearCruisePort) {
+        OfferingWindowPatch(UUID cruisePortId, Integer seq, Instant startsAt, Instant endsAt, Integer capacity) {
+            this(cruisePortId, seq, startsAt, endsAt, capacity, null);
+        }
+    }
     record OfferingWindowView(UUID id, UUID cruiseOfferingId, UUID cruisePortId, int seq,
                               Instant startsAt, Instant endsAt, int capacity) {}
     record ServicePackageCreate(String code, String name, List<UUID> cruiseOfferingIds) {}
@@ -95,16 +103,31 @@ final class CruiseDtos {
     record CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                           long estimatedVnd, Long actualVnd, String derivedSource,
                           String verificationStatus, Long revision,
-                          String returnReason, Instant returnedAt) {
+                          String returnReason, Instant returnedAt, String evidenceRef,
+                          Instant verifiedAt) {
         CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                        long estimatedVnd, Long actualVnd, String derivedSource) {
-            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource, null, null, null, null);
+            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource, null, null, null, null, null, null);
         }
         CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                        long estimatedVnd, Long actualVnd, String derivedSource,
                        String verificationStatus, Long revision) {
             this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource,
-                    verificationStatus, revision, null, null);
+                    verificationStatus, revision, null, null, null, null);
+        }
+        CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
+                       long estimatedVnd, Long actualVnd, String derivedSource,
+                       String verificationStatus, Long revision,
+                       String returnReason, Instant returnedAt) {
+            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource,
+                    verificationStatus, revision, returnReason, returnedAt, null, null);
+        }
+        CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
+                       long estimatedVnd, Long actualVnd, String derivedSource,
+                       String verificationStatus, Long revision,
+                       String returnReason, Instant returnedAt, String evidenceRef) {
+            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource,
+                    verificationStatus, revision, returnReason, returnedAt, evidenceRef, null);
         }
     }
     record CruiseReviewEventView(UUID id, UUID cruiseId, String decision, UUID actorUserId,

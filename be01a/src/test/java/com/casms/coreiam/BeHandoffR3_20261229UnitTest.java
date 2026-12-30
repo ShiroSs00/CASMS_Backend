@@ -72,4 +72,38 @@ class BeHandoffR3_20261229UnitTest {
                 UUID.randomUUID(), "Guest A", "101", "Deluxe", "D1", false, "CABIN_D1_101");
         assertThat(marker.modelCabinCode()).isEqualTo("CABIN_D1_101");
     }
+
+    @Test
+    void bugBe05_and_beOpt01To03_dtoExtensionsCarryStatusMetadataAndLabels() {
+        var port = new FleetDtos.Port(
+                UUID.randomUUID(), "HL-TC", "Tuần Châu", "VN",
+                "ACTIVE", "PORT", true, true,
+                new java.math.BigDecimal("20.92"), new java.math.BigDecimal("107.01"));
+        assertThat(port.status()).isEqualTo("ACTIVE");
+        assertThat(port.hasCoordinates()).isTrue();
+        assertThat(port.shoreAccessConfirmed()).isTrue();
+
+        var cost = new CruiseDtos.CruiseCostView(
+                UUID.randomUUID(), CruiseDtos.CostGroup.OPERATION, CruiseDtos.CostType.FUEL, "Fuel",
+                1000L, 1200L, null, "RETURNED", 2L, "Thiếu hóa đơn", Instant.now(), "INV-2026-01");
+        assertThat(cost.evidenceRef()).isEqualTo("INV-2026-01");
+
+        var ver = new ReportingSettlementDtos.CruiseCostVerificationView(
+                UUID.randomUUID(), UUID.randomUUID(), "OPERATION", "FUEL", "Fuel",
+                1000L, 1200L, "SUBMITTED", "INV-01", UUID.randomUUID(), Instant.now(),
+                null, null, null, 1L, "OV-2701-0211", "Hành trình Vịnh Hạ Long");
+        assertThat(ver.cruiseCode()).isEqualTo("OV-2701-0211");
+        assertThat(ver.cruiseTitle()).isEqualTo("Hành trình Vịnh Hạ Long");
+
+        CoreApiErrors errors = new CoreApiErrors();
+        var dupCode = errors.conflict(new org.springframework.dao.DataIntegrityViolationException(
+                "dup", new RuntimeException("duplicate key value violates unique constraint \"cruise_template_code_key\"")));
+        assertThat(dupCode.getStatusCode().value()).isEqualTo(409);
+        assertThat(dupCode.getBody()).containsEntry("code", "TEMPLATE_CODE_EXISTS");
+
+        var badSnap = errors.conflict(new org.springframework.dao.DataIntegrityViolationException(
+                "chk", new RuntimeException("new row violates check constraint \"cruise_template_itinerary_snapshot_check\"")));
+        assertThat(badSnap.getStatusCode().value()).isEqualTo(400);
+        assertThat(badSnap.getBody()).containsEntry("code", "INVALID_ITINERARY_SNAPSHOT");
+    }
 }

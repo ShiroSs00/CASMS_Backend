@@ -116,6 +116,7 @@
 | GET | /api/cruises/{id}/cabins | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-14-listcruisecabins.md](be04-14-listcruisecabins.md) |
 | PUT | /api/cruises/{id}/manager | OPERATIONS_MANAGER | [be04-15-assignmanager.md](be04-15-assignmanager.md) |
 | PUT | /api/cruises/{id}/teams | OPERATIONS_MANAGER | [be04-16-assignteam.md](be04-16-assignteam.md) |
+| PUT | /api/cruises/{id}/teams/batch | OPERATIONS_MANAGER | [be04-16-assignteam.md](be04-16-assignteam.md) |
 | POST | /api/cruises/{id}/offerings | OPERATIONS_MANAGER | [be04-17-addoffering.md](be04-17-addoffering.md) |
 | POST | /api/cruises/{id}/offerings/{offeringId}/windows | OPERATIONS_MANAGER | [be04-18-addofferingwindow.md](be04-18-addofferingwindow.md) |
 | POST | /api/cruises/{id}/packages | OPERATIONS_MANAGER | [be04-19-createpackage.md](be04-19-createpackage.md) |

@@ -224,7 +224,18 @@ class FleetModels {
 
     @Transactional(readOnly = true)
     java.util.List<ModelCabinProfileView> cabinProfiles(CorePrincipal actor, UUID modelId, UUID versionId) {
-        version(actor, modelId, versionId);
+        // BUG-BE-04: Lightweight auth + version existence check without loading full manifest/decks/areas/cabins/asset DTO
+        authorizeModel(actor, modelId);
+        if (actor.role() == SHIP_MANAGER) {
+            var scoped = store.jdbc.queryForList("""
+                    SELECT id FROM casms_core.ship_model_version
+                    WHERE model_id = ? AND id = ? AND status = 'ACTIVE' AND (
+                    """ + PROVISIONABLE_VERSION_SCOPE + ")", modelId, versionId, actor.id());
+            if (scoped.isEmpty()) throw error(NOT_FOUND);
+        } else {
+            store.one("SELECT id FROM casms_core.ship_model_version WHERE model_id = ? AND id = ? AND status = 'ACTIVE'",
+                    modelId, versionId);
+        }
         var rows = store.jdbc.queryForList("""
                 SELECT p.*, ct.code AS cabin_type_code, ct.name AS cabin_type_name
                 FROM casms_core.ship_model_cabin_profile p

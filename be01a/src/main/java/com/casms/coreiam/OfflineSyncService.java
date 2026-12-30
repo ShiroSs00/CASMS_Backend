@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -174,7 +175,12 @@ class OfflineSyncService {
     @Transactional
     CruiseSyncStatusView confirmZeroSources(CorePrincipal actor, UUID cruiseId, ZeroSourceConfirmRequest req) {
         store.authorize(actor, OPERATIONS_MANAGER);
-        if (req == null || req.note() == null || req.note().isBlank()) throw error(BAD_REQUEST);
+        if (req == null || req.note() == null || req.note().isBlank() || req.note().trim().length() > 500) {
+            throw error(BAD_REQUEST);
+        }
+        if (isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
+        }
         // Canonical lock order: cruise row FIRST
         var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
         long finalizedStl = store.jdbc.queryForObject(
@@ -267,7 +273,7 @@ class OfflineSyncService {
             throw error(UNAUTHORIZED);
         }
 
-        Instant now = clock.now();
+        Instant now = clock.now().truncatedTo(ChronoUnit.MICROS);
         Instant depAt = instant(cruise, "departure_at");
         Instant retAt = instant(cruise, "return_at");
         int maxHours = maxCaptureDays * 24;
@@ -284,6 +290,7 @@ class OfflineSyncService {
             captureValidUntil = voyageEndBuffer.isAfter(minValid) ? voyageEndBuffer : minValid;
             if (captureValidUntil.isAfter(maxValid)) captureValidUntil = maxValid;
         }
+        captureValidUntil = captureValidUntil.truncatedTo(ChronoUnit.MICROS);
         Instant uploadValidUntil = captureValidUntil.plus(Duration.ofDays(uploadGraceDays));
 
         long nextVer = computeNextSnapshotVersion(cruiseId, actorType, deviceId, actorUserId);
@@ -722,7 +729,12 @@ class OfflineSyncService {
         if (actor.role() == SHIP_MANAGER) {
             fleet.authorizeShip(actor, uuid(cruise, "ship_id"));
         }
-        if (req == null || req.note() == null || req.note().isBlank()) throw error(BAD_REQUEST);
+        if (req == null || req.note() == null || req.note().isBlank() || req.note().trim().length() > 500) {
+            throw error(BAD_REQUEST);
+        }
+        if (isCruiseSyncClosed(cruiseId)) {
+            throw error(CONFLICT);
+        }
         var src = store.one("SELECT * FROM casms_core.cruise_sync_source WHERE id = ? AND cruise_id = ? FOR UPDATE",
                 sourceId, cruiseId);
         if ("RECONCILED".equals(string(src, "source_status"))) {

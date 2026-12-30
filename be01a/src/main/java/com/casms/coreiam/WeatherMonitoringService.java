@@ -377,7 +377,7 @@ class WeatherMonitoringService {
                                 ? "PORT_ONLY: phủ đủ " + sampleHours.size() + " mốc giờ trong khoảng lưu cảng."
                                 : (availCount > 0
                                     ? "PORT_ONLY_PARTIAL: phủ " + availCount + "/" + sampleHours.size() + " mốc giờ."
-                                    : "PORT_ONLY_UNAVAILABLE: không có dữ liệu dự báo khả dụng.");
+                                    : "Chưa có dữ liệu dự báo thời tiết khả dụng tại khu vực cảng.");
 
                         // Coalesce hazardous samples across the entire stay by hazardType
                         Map<String, CoalescedEpisode> episodes = coalesceHazardEpisodes(slotResults);
@@ -476,17 +476,49 @@ class WeatherMonitoringService {
     WeatherBulletinView createOfficialBulletin(CorePrincipal actor, WeatherBulletinCreate body) {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
+        // BUG-BE-02: Return structured field-level 400 errors on missing required fields, and gracefully default optional metadata.
+        if (body.externalEventId() == null || body.externalEventId().isBlank()) {
+            throw error(BAD_REQUEST, "EXTERNAL_EVENT_ID_REQUIRED", "externalEventId", "externalEventId is required.");
+        }
+        if (body.issuer() == null || body.issuer().isBlank()) {
+            throw error(BAD_REQUEST, "ISSUER_REQUIRED", "issuer", "issuer is required.");
+        }
+        if (body.hazardType() == null || body.hazardType().isBlank()) {
+            throw error(BAD_REQUEST, "HAZARD_TYPE_REQUIRED", "hazardType", "hazardType is required.");
+        }
+        if (body.officialSeverity() == null || body.officialSeverity().isBlank()) {
+            throw error(BAD_REQUEST, "OFFICIAL_SEVERITY_REQUIRED", "officialSeverity", "officialSeverity is required.");
+        }
+        if (body.title() == null || body.title().isBlank()) {
+            throw error(BAD_REQUEST, "TITLE_REQUIRED", "title", "title is required.");
+        }
+        if (body.effectiveFrom() == null) {
+            throw error(BAD_REQUEST, "EFFECTIVE_FROM_REQUIRED", "effectiveFrom", "effectiveFrom is required.");
+        }
+        if (body.expiresAt() == null) {
+            throw error(BAD_REQUEST, "EXPIRES_AT_REQUIRED", "expiresAt", "expiresAt is required.");
+        }
         String extId = text(body.externalEventId(), 120);
         String issuer = text(body.issuer(), 200);
-        String srcRef = text(body.sourceReference(), 500);
+        String srcUrl = optional(body.sourceUrl(), 500);
+        String srcRef = (body.sourceReference() == null || body.sourceReference().isBlank())
+                ? (srcUrl != null ? srcUrl : "MANUAL_INGESTION:" + extId)
+                : text(body.sourceReference(), 500);
         String hazard = text(body.hazardType(), 48).toUpperCase();
         String severity = text(body.officialSeverity(), 32).toUpperCase();
-        String region = text(body.regionCode(), 64).toUpperCase();
+        String region = (body.regionCode() == null || body.regionCode().isBlank())
+                ? "VN_COASTAL"
+                : text(body.regionCode(), 64).toUpperCase();
         String title = text(body.title(), 300);
-        String summary = text(body.summary(), 2000);
-        Instant effFrom = required(body.effectiveFrom());
-        Instant expAt = required(body.expiresAt());
-        if (!expAt.isAfter(effFrom)) throw error(BAD_REQUEST);
+        String summary = (body.summary() == null || body.summary().isBlank())
+                ? title
+                : text(body.summary(), 2000);
+        Instant effFrom = body.effectiveFrom();
+        Instant expAt = body.expiresAt();
+        if (!expAt.isAfter(effFrom)) {
+            throw error(BAD_REQUEST, "INVALID_BULLETIN_WINDOW", "expiresAt",
+                    "expiresAt must be strictly after effectiveFrom.");
+        }
         List<UUID> affectedPorts = body.affectedPortIds() == null ? List.of() : body.affectedPortIds();
 
         // SC01-B: Unmapped region (empty affectedPortIds) MUST NOT broadcast to all voyages!
@@ -538,7 +570,7 @@ class WeatherMonitoringService {
                 long schedRev = count(st, "schedule_revision");
                 String dedupKey = "BULLETIN:" + extId + ":REV:" + schedRev;
                 String reason = "[BẢN TIN CHÍNH THỨC - " + issuer + " v" + nextVer + "] " + title
-                        + " (Nguồn: " + srcRef + "; ghi nhận thủ công MANUAL_INGESTION).";
+                        + " (Nguồn: " + srcRef + "; ghi nhận thủ công).";
                 Map<String, Object> vals = new LinkedHashMap<>();
                 vals.put("externalEventId", extId);
                 vals.put("issuer", issuer);
@@ -618,7 +650,7 @@ class WeatherMonitoringService {
                     UPDATE casms_core.weather_alert
                     SET alert_status = 'RETRACTED',
                         alert_revision = ?,
-                        reason = left(reason || ' [RETRACTED: ' || ? || ']', 1000),
+                        reason = left(reason || ' [Đã thu hồi: ' || ? || ']', 1000),
                         material_update_count = material_update_count + 1,
                         last_material_change_at = ?,
                         updated_at = ?
@@ -854,7 +886,7 @@ class WeatherMonitoringService {
                   AND starts_at < ? AND ends_at > ?
                 """, Integer.class, shipId, Timestamp.from(proposedRet), Timestamp.from(proposedDep));
         if (maintConflicts > 0) {
-            conflicts.add("SHIP_MAINTENANCE_CONFLICT: Tàu có " + maintConflicts + " lịch bảo trì trùng khung giờ đề xuất.");
+            conflicts.add("Tàu có " + maintConflicts + " lịch bảo trì trùng khung giờ đề xuất.");
         }
 
         int shipOverlap = store.jdbc.queryForObject("""
@@ -863,7 +895,7 @@ class WeatherMonitoringService {
                   AND departure_at < ? AND return_at > ?
                 """, Integer.class, shipId, cruiseId, Timestamp.from(proposedRet), Timestamp.from(proposedDep));
         if (shipOverlap > 0) {
-            conflicts.add("SHIP_SCHEDULE_COLLISION: Tàu trùng lịch với " + shipOverlap + " chuyến đã cam kết khác.");
+            conflicts.add("Tàu trùng lịch với " + shipOverlap + " chuyến đã cam kết khác.");
         }
 
         LocalDate propDepDate = proposedDep.atZone(VN_ZONE).toLocalDate();
@@ -873,7 +905,7 @@ class WeatherMonitoringService {
                 WHERE cruise_id = ? AND (valid_from > ? OR valid_to < ?)
                 """, Integer.class, cruiseId, Date.valueOf(propDepDate), Date.valueOf(propRetDate));
         if (expiredTeams > 0) {
-            conflicts.add("TEAM_CONTRACT_EXPIRED: " + expiredTeams + " đội thuê ngoài không bao phủ ngày đề xuất.");
+            conflicts.add(expiredTeams + " đội thuê ngoài không bao phủ ngày đề xuất.");
         }
         int expiredOffers = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.cruise_offering co
@@ -885,12 +917,12 @@ class WeatherMonitoringService {
                 Date.valueOf(propDepDate), Date.valueOf(propRetDate),
                 Date.valueOf(propDepDate), Date.valueOf(propRetDate));
         if (expiredOffers > 0) {
-            conflicts.add("COMMERCIAL_RATE_OUT_OF_RANGE: " + expiredOffers + " dịch vụ thương mại có biểu giá/hợp đồng không bao phủ ngày đề xuất.");
+            conflicts.add(expiredOffers + " dịch vụ thương mại có biểu giá hoặc hợp đồng không bao phủ ngày đề xuất.");
         }
 
         if (!"DRAFT".equals(status) || openForSale || activeBookings > 0) {
-            advisories.add("Chuyến đã duyệt/mở bán/có booking hoặc đang vận hành: hệ thống KHÔNG tự động dời lịch, KHÔNG ép về DRAFT và KHÔNG thay đổi booking/quyền lợi/chứng từ đã khóa.");
-            advisories.add("Cần quyết định chính sách chính thức từ Product Owner (POST_APPROVAL_RESCHEDULE_DECISION_REQUIRED) trước khi thực hiện sửa đổi sau phê duyệt.");
+            advisories.add("Chuyến đã duyệt, đang mở bán, có đặt chỗ hoặc đang vận hành: hệ thống không tự động dời lịch, không đưa về bản nháp và không thay đổi đặt chỗ, quyền lợi hay chứng từ đã khóa.");
+            advisories.add("Cần quyết định phê duyệt chính thức từ cấp quản lý trước khi thực hiện sửa đổi lịch trình sau phê duyệt.");
             return new WeatherReschedulePreviewResponse(
                     cruiseId, string(cruise, "code"), status, openForSale, count(cruise, "revision"),
                     curDep, curRet, proposedDep, proposedRet,
@@ -899,9 +931,9 @@ class WeatherMonitoringService {
                     proposedForecastCov, List.copyOf(conflicts), List.copyOf(advisories));
         }
 
-        advisories.add("Chuyến đang ở trạng thái DRAFT: sử dụng quy trình cập nhật lịch trình chuẩn (PUT /api/cruises/{id}/itinerary) với If-Match/revision và quy trình phê duyệt chuẩn.");
+        advisories.add("Chuyến đang ở trạng thái bản nháp: vui lòng cập nhật lịch trình theo quy trình tiêu chuẩn và gửi phê duyệt lại.");
         if (staleReviews > 0) {
-            advisories.add("Thay đổi lịch trình sẽ làm " + staleReviews + " bản rà soát thời tiết cũ chuyển sang cần rà soát lại (NEEDS_RE_REVIEW).");
+            advisories.add("Thay đổi lịch trình sẽ làm " + staleReviews + " bản rà soát thời tiết cũ chuyển sang trạng thái cần rà soát lại.");
         }
         return new WeatherReschedulePreviewResponse(
                 cruiseId, string(cruise, "code"), status, openForSale, count(cruise, "revision"),
@@ -946,8 +978,9 @@ class WeatherMonitoringService {
         List<ScreeningHit> hits = new ArrayList<>();
         if (!"AVAILABLE".equals(res.availabilityStatus())) {
             if ("UNAVAILABLE".equals(res.availabilityStatus()) || "STALE".equals(res.availabilityStatus())) {
+                String statusLabel = "UNAVAILABLE".equals(res.availabilityStatus()) ? "không khả dụng" : "đã cũ";
                 hits.add(new ScreeningHit("FORECAST_DATA_GAP", "INFO",
-                        "Thiếu hoặc cũ dữ liệu dự báo (" + res.availabilityStatus() + "): "
+                        "Dữ liệu dự báo thời tiết " + statusLabel + ": "
                                 + (res.sourceWarning() == null ? "cần kiểm tra nguồn chính thức." : res.sourceWarning())));
             }
             return hits;
@@ -962,22 +995,22 @@ class WeatherMonitoringService {
         if (code != null && THUNDERSTORM_WMO_CODES.contains(code.intValue())) {
             hits.add(new ScreeningHit("MODEL_THUNDERSTORM_INDICATED", "CRITICAL",
                     "Mô hình dự báo có dông/sét theo mã WMO chính thức (" + code.intValue()
-                            + "). Cần OPS đối chiếu bản tin chính thức (không tự kết luận SAFE/UNSAFE)."));
+                            + "). Cần bộ phận điều hành đối chiếu bản tin chính thức trước khi đánh giá an toàn."));
         }
         if (wave != null && wave >= waveCriticalMeters) {
             hits.add(new ScreeningHit("MODEL_HIGH_WAVE_INDICATED", "CRITICAL",
-                    "Mô hình dự báo sóng lớn (" + wave + " m >= ngưỡng sàng lọc " + waveCriticalMeters + " m). Cần OPS xem xét."));
+                    "Mô hình dự báo sóng lớn (" + wave + " m >= ngưỡng sàng lọc " + waveCriticalMeters + " m). Cần bộ phận điều hành xem xét."));
         } else if (wave != null && wave >= waveHighMeters) {
             hits.add(new ScreeningHit("MODEL_HIGH_WAVE_INDICATED", "HIGH",
-                    "Mô hình dự báo sóng cao (" + wave + " m >= ngưỡng sàng lọc " + waveHighMeters + " m). Cần OPS xem xét."));
+                    "Mô hình dự báo sóng cao (" + wave + " m >= ngưỡng sàng lọc " + waveHighMeters + " m). Cần bộ phận điều hành xem xét."));
         }
         if (gust != null && gust >= windGustHighKmh) {
             hits.add(new ScreeningHit("MODEL_STRONG_WIND_INDICATED", "HIGH",
-                    "Mô hình dự báo gió giật mạnh (" + gust + " km/h >= ngưỡng sàng lọc " + windGustHighKmh + " km/h). Cần OPS xem xét."));
+                    "Mô hình dự báo gió giật mạnh (" + gust + " km/h >= ngưỡng sàng lọc " + windGustHighKmh + " km/h). Cần bộ phận điều hành xem xét."));
         }
         if (precip != null && precip >= precipHighMm) {
             hits.add(new ScreeningHit("MODEL_HEAVY_PRECIPITATION_INDICATED", "HIGH",
-                    "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần OPS xem xét."));
+                    "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần bộ phận điều hành xem xét."));
         }
         return hits;
     }

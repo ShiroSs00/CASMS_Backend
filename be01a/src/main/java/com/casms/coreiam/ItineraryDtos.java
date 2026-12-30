@@ -465,8 +465,14 @@ final class ItineraryDtos {
             UUID cruisePortId,
             Instant startsAt,
             Instant endsAt,
-            Integer capacity
-    ) {}
+            Integer capacity,
+            UUID excludeWindowId
+    ) {
+        OfferingWindowPreviewRequest(UUID cruiseOfferingId, UUID cruisePortId,
+                                     Instant startsAt, Instant endsAt, Integer capacity) {
+            this(cruiseOfferingId, cruisePortId, startsAt, endsAt, capacity, null);
+        }
+    }
 
     record OfferingWindowPreviewResponse(
             UUID cruiseId,

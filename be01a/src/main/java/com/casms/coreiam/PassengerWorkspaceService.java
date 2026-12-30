@@ -72,10 +72,11 @@ class PassengerWorkspaceService {
                     t.cruiseStatus(), t.departureAt(), t.returnAt(), t.shipName(), t.modelVersionId(),
                     isParticipant, t.isBooker(), t.myCabinCode(), entCnt, qrEligible, t.managedCompanions().size());
 
-            // P04.2-02 + BE-R3-08: Include IN_PROGRESS trips for both direct participants and guardian bookers of managed companions
-            if ("IN_PROGRESS".equals(t.cruiseStatus()) && (isParticipant || !t.managedCompanions().isEmpty())) {
+            // P04.2-02 + BE-R3-08 + BE-G5-06: Scope both IN_PROGRESS and APPROVED (upcoming) trips consistently
+            boolean eligibleHomeTrip = isParticipant || !t.managedCompanions().isEmpty();
+            if ("IN_PROGRESS".equals(t.cruiseStatus()) && eligibleHomeTrip) {
                 inProgressTrips.add(card);
-            } else if ("APPROVED".equals(t.cruiseStatus())) {
+            } else if ("APPROVED".equals(t.cruiseStatus()) && eligibleHomeTrip) {
                 upcomingTrips.add(card);
             } else if ("COMPLETED".equals(t.cruiseStatus())) {
                 completedCount++;

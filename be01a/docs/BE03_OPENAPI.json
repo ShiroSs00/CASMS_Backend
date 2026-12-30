@@ -14608,6 +14608,52 @@
         }
       }
     },
+    "/api/cruises/{id}/teams/batch": {
+      "put": {
+        "operationId": "assignTeamsBatch",
+        "summary": "Assign SHIP_CREW and HOUSEKEEPING_CREW teams atomically in one transaction",
+        "tags": [
+          "BE04 Cruise Planning & Public Catalogue"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 2,
+                "items": {
+                  "type": "object",
+                  "required": ["teamRole", "teamId", "contractId"],
+                  "properties": {
+                    "teamRole": { "type": "string", "enum": ["SHIP_CREW", "HOUSEKEEPING_CREW"] },
+                    "teamId": { "type": "string", "format": "uuid" },
+                    "contractId": { "type": "string", "format": "uuid" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
     "/api/cruises/{id}/teams/{teamRole}": {
       "delete": {
         "summary": "Remove/reset rental team and derived management cost in DRAFT cruise (If-Match required)",

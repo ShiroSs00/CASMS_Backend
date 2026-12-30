@@ -475,8 +475,9 @@ class BookingPaymentService {
             // Paid CONFIRMED bookings cannot be silently cancelled (refund policy pending ADR)
             throw error(CONFLICT);
         }
-        // BE-23: Reject direct cancellation of bookings with payment_status = 'EXCEPTION' (requires finance reconciliation)
-        if ("EXCEPTION".equals(string(b, "payment_status"))) {
+        // BE-23 + BE-G5-04: Reject direct cancellation of bookings with payment_status != 'UNPAID' (e.g. EXCEPTION / REFUND_REQUIRED)
+        String payStatus = string(b, "payment_status");
+        if ("EXCEPTION".equals(payStatus) || "REFUND_REQUIRED".equals(payStatus) || !"UNPAID".equals(payStatus)) {
             throw new BookingRuleViolation(CONFLICT, "PAYMENT_EXCEPTION_REQUIRES_RECONCILIATION");
         }
         store.changed(store.jdbc.update("""
@@ -1112,7 +1113,8 @@ class BookingPaymentService {
                     string(piRow, "account_number_masked"), string(piRow, "account_name"),
                     string(piRow, "payment_reference"), ((Number) piRow.get("expected_amount_vnd")).longValue(),
                     string(piRow, "currency"), string(piRow, "qr_url"), instant(piRow, "expires_at"),
-                    string(piRow, "status"));
+                    string(piRow, "status"),
+                    sepayAccountNumber.isBlank() ? null : sepayAccountNumber);
             }
         }
         long paidAmountVnd = store.jdbc.queryForObject(

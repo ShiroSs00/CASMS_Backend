@@ -1,7 +1,7 @@
-# PUT /api/cruises/{id}/teams
+# PUT /api/cruises/{id}/teams & PUT /api/cruises/{id}/teams/batch
 
 - Role: OPERATIONS_MANAGER
-- Summary: Assign approved rental team to cruise
+- Summary: Assign approved rental team(s) to cruise (single or atomic batch)
 
 ```mermaid
 sequenceDiagram

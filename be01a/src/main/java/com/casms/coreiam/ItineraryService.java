@@ -961,6 +961,8 @@ class ItineraryService {
             UUID stopId = UUID.randomUUID();
             var portRow = store.one("SELECT shore_access_confirmed FROM casms_core.port WHERE id = ?", sp.portId());
             boolean shoreAccess = Boolean.TRUE.equals(portRow.get("shore_access_confirmed"));
+            Instant effDisembark = shoreAccess ? sp.earliestDisembarkAt() : null;
+            Instant effAllAboard = shoreAccess ? sp.allAboardDeadlineAt() : null;
             store.jdbc.update("""
                     INSERT INTO casms_core.cruise_port(
                         id, cruise_id, seq, port_id, country_code, arrival_at, departure_at,
@@ -969,8 +971,8 @@ class ItineraryService {
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, stopId, cruiseId, sp.seq(), sp.portId(), sp.countryCode(),
                     Timestamp.from(sp.plannedArrivalAt()), Timestamp.from(sp.plannedDepartureAt()),
-                    sp.earliestDisembarkAt() == null ? null : Timestamp.from(sp.earliestDisembarkAt()),
-                    sp.allAboardDeadlineAt() == null ? null : Timestamp.from(sp.allAboardDeadlineAt()),
+                    effDisembark == null ? null : Timestamp.from(effDisembark),
+                    effAllAboard == null ? null : Timestamp.from(effAllAboard),
                     shoreAccess, sp.shipPortFeeVnd());
             stopIdBySeq.put(sp.seq(), stopId);
             totalPortFee += sp.shipPortFeeVnd();
@@ -1244,7 +1246,13 @@ class ItineraryService {
                                 "SALE_CLOSE_AFTER_DEPARTURE",
                                 "SHIP_MAINTENANCE_CONFLICT", "LEG_MAX_SPEED_EXCEEDED",
                                 "ROUTE_NOT_APPLICABLE", "TOUR_LOCATION_MISMATCH",
-                                "ROUTE_DISTANCE_UNVERIFIED", "SHIP_MAX_SPEED_UNVERIFIED").contains(i.code()));
+                                "ROUTE_DISTANCE_UNVERIFIED", "SHIP_MAX_SPEED_UNVERIFIED",
+                                "TEAM_CONTRACT_EXPIRED", "TEAM_CONTRACT_EXPIRED_AFTER_SHIFT",
+                                "CONTRACT_OUT_OF_RANGE", "RATE_OUT_OF_RANGE",
+                                "CONTRACT_EXPIRED_AFTER_SHIFT", "RATE_EXPIRED_AFTER_SHIFT",
+                                "CONTRACT_DATE_OUT_OF_RANGE", "RATE_DATE_OUT_OF_RANGE",
+                                "ROUTE_EXPIRED_AFTER_SHIFT", "SHORE_TERMS_MISSING",
+                                "SHORE_TERMS_EXPIRED", "PORT_INACTIVE").contains(i.code()));
         if (hasStructuralBlocker) {
             throw error(UNPROCESSABLE_ENTITY);
         }
@@ -1282,6 +1290,8 @@ class ItineraryService {
             long fee = sm.shipPortFeeVnd() == null ? 0L : sm.shipPortFeeVnd();
             if (fee < 0) throw error(BAD_REQUEST);
             UUID stopId;
+            Instant effDisembark = shoreAccess ? sm.earliestDisembarkAt() : null;
+            Instant effAllAboard = shoreAccess ? sm.allAboardDeadlineAt() : null;
             if (sm.stopId() != null) {
                 int updated = store.jdbc.update("""
                         UPDATE casms_core.cruise_port
@@ -1291,8 +1301,8 @@ class ItineraryService {
                         WHERE id = ? AND cruise_id = ?
                         """, sm.seq(), uuid(portRow, "id"), string(portRow, "country_code"),
                         Timestamp.from(sm.arrivalAt()), Timestamp.from(sm.departureAt()),
-                        sm.earliestDisembarkAt() == null ? null : Timestamp.from(sm.earliestDisembarkAt()),
-                        sm.allAboardDeadlineAt() == null ? null : Timestamp.from(sm.allAboardDeadlineAt()),
+                        effDisembark == null ? null : Timestamp.from(effDisembark),
+                        effAllAboard == null ? null : Timestamp.from(effAllAboard),
                         shoreAccess, fee, optional(sm.timingSourceRef(), 300), sm.stopId(), cruiseId);
                 if (updated != 1) throw error(NOT_FOUND);
                 stopId = sm.stopId();
@@ -1306,8 +1316,8 @@ class ItineraryService {
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, stopId, cruiseId, sm.seq(), uuid(portRow, "id"), string(portRow, "country_code"),
                         Timestamp.from(sm.arrivalAt()), Timestamp.from(sm.departureAt()),
-                        sm.earliestDisembarkAt() == null ? null : Timestamp.from(sm.earliestDisembarkAt()),
-                        sm.allAboardDeadlineAt() == null ? null : Timestamp.from(sm.allAboardDeadlineAt()),
+                        effDisembark == null ? null : Timestamp.from(effDisembark),
+                        effAllAboard == null ? null : Timestamp.from(effAllAboard),
                         shoreAccess, fee, optional(sm.timingSourceRef(), 300));
             }
             keptStopIds.add(stopId);
@@ -1316,9 +1326,20 @@ class ItineraryService {
         }
 
         // Apply explicit window remaps if provided (DB trigger validates target stop port matches tour destination!)
+        // BE-G4-06: Forbid remapping ONBOARD offering windows onto a port stop
         if (body.remapOfferingWindowToStopId() != null) {
             for (var entry : body.remapOfferingWindowToStopId().entrySet()) {
                 if (!keptStopIds.contains(entry.getValue())) throw error(BAD_REQUEST);
+                var winInfo = store.jdbc.queryForList("""
+                        SELECT o.location_type
+                        FROM casms_core.offering_window ow
+                        JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                        JOIN casms_core.offering o ON o.id = co.offering_id
+                        WHERE ow.id = ? AND ow.cruise_id = ?
+                        """, entry.getKey(), cruiseId);
+                if (!winInfo.isEmpty() && "ONBOARD".equals(string(winInfo.getFirst(), "location_type"))) {
+                    throw error(BAD_REQUEST);
+                }
                 store.jdbc.update("UPDATE casms_core.offering_window SET cruise_port_id = ? WHERE id = ? AND cruise_id = ?",
                         entry.getValue(), entry.getKey(), cruiseId);
             }
@@ -1775,7 +1796,8 @@ class ItineraryService {
         required(body);
         List<FeasibilityIssue> issues = validateOfferingWindowRules(
                 cruiseId, required(body.cruiseOfferingId()), body.cruisePortId(),
-                required(body.startsAt()), required(body.endsAt()), positive(body.capacity()));
+                required(body.startsAt()), required(body.endsAt()), positive(body.capacity()),
+                body.excludeWindowId());
         FeasibilityStatus status = issues.stream().anyMatch(i -> i.severity() == IssueSeverity.BLOCKER)
                 ? FeasibilityStatus.BLOCKED : FeasibilityStatus.FEASIBLE;
         return new OfferingWindowPreviewResponse(cruiseId, body.cruiseOfferingId(), status, List.copyOf(issues));
@@ -2603,6 +2625,26 @@ class ItineraryService {
         // Impact analysis on existing offering_windows linked to stops (KEEP / REMAP / REMOVE)!
         Set<UUID> removeWinIds = body.removeOfferingWindowIds() == null ? Set.of() : Set.copyOf(body.removeOfferingWindowIds());
         Map<UUID, UUID> remapWin = body.remapOfferingWindowToStopId() == null ? Map.of() : body.remapOfferingWindowToStopId();
+        // BE-G4-06: Also account for onboard offering_windows in removeOfferingWindowIds / remapOfferingWindowToStopId
+        if (!removeWinIds.isEmpty() || !remapWin.isEmpty()) {
+            var onboardWindows = store.jdbc.queryForList("""
+                    SELECT ow.id, co.offering_name, o.location_type
+                    FROM casms_core.offering_window ow
+                    JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                    JOIN casms_core.offering o ON o.id = co.offering_id
+                    WHERE ow.cruise_id = ? AND ow.cruise_port_id IS NULL
+                    """, cruiseId);
+            for (var ow : onboardWindows) {
+                UUID winId = uuid(ow, "id");
+                if (removeWinIds.contains(winId)) {
+                    affected.add(new AffectedEntitySummary("OFFERING_WINDOW", winId, "REMOVED_BY_REQUEST", string(ow, "offering_name")));
+                } else if (remapWin.containsKey(winId) && "ONBOARD".equals(string(ow, "location_type"))) {
+                    issues.add(new FeasibilityIssue("TOUR_LOCATION_MISMATCH", IssueSeverity.BLOCKER, "COMMIT",
+                            "OFFERING_WINDOW", winId, "cruisePortId", remapWin.get(winId), "NULL_FOR_ONBOARD", "UUID", null,
+                            List.of(winId), "Không thể gán khung dịch vụ trên tàu vào điểm dừng cảng."));
+                }
+            }
+        }
         var windows = store.jdbc.queryForList("""
                 SELECT ow.id, ow.cruise_offering_id, ow.cruise_port_id, ow.starts_at, ow.ends_at,
                        co.offering_id, co.offering_name, co.placement_id,
@@ -2623,10 +2665,10 @@ class ItineraryService {
             CruiseStopDetail targetStop = candidateById.get(targetStopId);
             if (targetStop == null) {
                 affected.add(new AffectedEntitySummary("OFFERING_WINDOW", winId, "ORPHANED",
-                        "Điểm dừng đã bị xóa nhưng tour " + string(w, "offering_name") + " chưa được remap/gỡ."));
+                        "Điểm dừng đã bị xóa nhưng tour " + string(w, "offering_name") + " chưa được gán lại sang điểm dừng khác hoặc gỡ bỏ."));
                 issues.add(new FeasibilityIssue("ORPHANED_OFFERING_WINDOW", IssueSeverity.BLOCKER, "COMMIT",
                         "OFFERING_WINDOW", winId, "cruisePortId", targetStopId, "EXISTING_STOP", "UUID", null,
-                        List.of(winId), "Phải remap hoặc gỡ hoạt động liên kết trước khi xóa điểm dừng."));
+                        List.of(winId), "Phải gán lại sang điểm dừng khác hoặc gỡ hoạt động liên kết trước khi xóa điểm dừng."));
                 continue;
             }
             // FE-F02: Verify target stop shore access & port location match (especially on REMAP!)
@@ -2650,7 +2692,7 @@ class ItineraryService {
                         "Tour " + string(w, "offering_name") + " không thuộc cảng của điểm dừng đích."));
                 issues.add(new FeasibilityIssue("TOUR_LOCATION_MISMATCH", IssueSeverity.BLOCKER, "COMMIT",
                         "OFFERING_WINDOW", winId, "cruisePortId", targetStop.portId(), destPortId, "UUID", null,
-                        List.of(winId, targetStopId), "Không thể remap tour sang điểm dừng thuộc cảng khác."));
+                        List.of(winId, targetStopId), "Không thể gán lại tour sang điểm dừng thuộc cảng khác."));
             }
             Instant wStart = instant(w, "starts_at");
             Instant wEnd = instant(w, "ends_at");
@@ -2684,7 +2726,7 @@ class ItineraryService {
         long teamCostDelta = 0L;
 
         if (saleClose.isAfter(dep)) {
-            affected.add(new AffectedEntitySummary("CRUISE", cruiseId, "CONFLICT", "saleCloseAt sau giờ khởi hành mới."));
+            affected.add(new AffectedEntitySummary("CRUISE", cruiseId, "CONFLICT", "Thời điểm đóng bán nằm sau giờ khởi hành mới."));
             issues.add(new FeasibilityIssue("SALE_CLOSE_AFTER_DEPARTURE", IssueSeverity.BLOCKER, "SUBMIT",
                     "CRUISE", cruiseId, "saleCloseAt", saleClose.toString(), dep.toString(), "TIMESTAMP", null,
                     List.of(cruiseId), "Hạn đóng bán phải trước hoặc bằng giờ khởi hành mới."));
@@ -3014,9 +3056,9 @@ class ItineraryService {
                 """, cruiseId).stream().map(r -> {
             Instant arr = instant(r, "arrival_at");
             Instant dep = instant(r, "departure_at");
-            Instant dis = instantOrNull(r, "earliest_disembark_at");
-            Instant aa = instantOrNull(r, "all_aboard_deadline_at");
             boolean sa = Boolean.TRUE.equals(r.get("shore_access_applicable"));
+            Instant dis = sa ? instantOrNull(r, "earliest_disembark_at") : null;
+            Instant aa = sa ? instantOrNull(r, "all_aboard_deadline_at") : null;
             var sw = ItineraryFeasibilityEngine.evaluateShoreWindow(uuid(r, "id"), arr, dis, aa, dep, sa);
             return new CruiseStopDetail(
                     uuid(r, "id"), integer(r, "seq"), uuid(r, "port_id"), string(r, "port_code"),

@@ -55,7 +55,18 @@ class FleetLocations {
     @Transactional(readOnly = true)
     Page<Port> ports(CorePrincipal actor, Map<String, String> filters) {
         store.authorize(actor, OPERATIONS_MANAGER, CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, SHIP_MANAGER, STAFF_MANAGER, SUPPLIER);
-        return FleetAccess.page(store.page("*", "casms_core.port", "true", List.of("name", "code"), filters), this::port);
+        // BUG-BE-05: Support optional status filter (ACTIVE | RETIRED) without breaking CatalogStore query param check
+        var clean = new java.util.HashMap<>(filters == null ? Map.of() : filters);
+        String statusParam = clean.remove("status");
+        if (statusParam != null && !statusParam.isBlank()) {
+            String norm = statusParam.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!java.util.Set.of("ACTIVE", "RETIRED").contains(norm)) {
+                throw error(BAD_REQUEST, "INVALID_PORT_STATUS", "status", "status must be ACTIVE or RETIRED.");
+            }
+            return FleetAccess.page(store.page("*", "casms_core.port", "status = ?", List.of("name", "code"), clean, norm),
+                    this::port);
+        }
+        return FleetAccess.page(store.page("*", "casms_core.port", "true", List.of("name", "code"), clean), this::port);
     }
 
     @Transactional
@@ -479,7 +490,13 @@ class FleetLocations {
     }
 
     private Port port(Map<String, Object> row) {
-        return new Port(uuid(row, "id"), string(row, "code"), string(row, "name"), string(row, "country_code"));
+        java.math.BigDecimal lat = (java.math.BigDecimal) row.get("latitude");
+        java.math.BigDecimal lon = (java.math.BigDecimal) row.get("longitude");
+        return new Port(
+                uuid(row, "id"), string(row, "code"), string(row, "name"), string(row, "country_code"),
+                string(row, "status"), string(row, "point_kind"),
+                Boolean.TRUE.equals(row.get("shore_access_confirmed")),
+                lat != null && lon != null, lat, lon);
     }
 
     private Destination destination(Map<String, Object> row) {
