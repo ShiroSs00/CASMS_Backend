@@ -46,7 +46,7 @@ class PostgresUiV1BeBusinessHardeningTest {
         UUID supId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         String sup = token(HumanRole.SUPPLIER, supId);
         UUID supUserId = jdbc.queryForObject(
-                "SELECT id FROM casms_core.app_user WHERE supplier_id = ? LIMIT 1", UUID.class, supId);
+                "SELECT user_id FROM casms_core.supplier_account WHERE supplier_id = ? LIMIT 1", UUID.class, supId);
 
         // Create & activate offering (with auto-code!)
         var off = expect("POST", "/api/supplier/me/offerings", sup, Map.of(
@@ -215,9 +215,12 @@ class PostgresUiV1BeBusinessHardeningTest {
         String uname = "uiv1_" + role.name().toLowerCase() + "_" + UUID.randomUUID().toString().substring(0, 8);
         UUID uid = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO casms_core.app_user(id, username, password_hash, full_name, role, status, supplier_id)
-                VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)
-                """, uid, uname, encoder.encode(PW), "UI V1 " + role.name(), role.name(), supplierId);
+                INSERT INTO casms_core.app_user(id, username, password_hash, role, status)
+                VALUES (?, ?, ?, ?, 'ACTIVE')
+                """, uid, uname, encoder.encode(PW), role.name());
+        if (supplierId != null) {
+            jdbc.update("INSERT INTO casms_core.supplier_account(user_id, supplier_id) VALUES (?, ?)", uid, supplierId);
+        }
         var login = expect("POST", "/api/auth/login", null, Map.of("username", uname, "password", PW), 200);
         return login.path("accessToken").asText();
     }

@@ -186,7 +186,7 @@ class CommercialCatalog {
     @Transactional
     Map<String, Object> proposeRate(CorePrincipal actor, UUID contract, Rate body) {
         UUID supplier = store.lockOwn(actor);
-        var sup = store.row(CatalogStore.Table.SUPPLIER, supplier, null);
+        var sup = suppliers.profile(supplier);
         if (!"ACTIVE".equals(sup.get("status"))) {
             throw error(CONFLICT, "SUPPLIER_NOT_ACTIVE", "supplierId", "Supplier must be ACTIVE to set commercial rates.");
         }
@@ -233,7 +233,7 @@ class CommercialCatalog {
     @Transactional
     Map<String, Object> editRate(CorePrincipal actor, UUID contract, UUID rateId, RateEdit body) {
         UUID supplier = store.lockOwn(actor);
-        var sup = store.row(CatalogStore.Table.SUPPLIER, supplier, null);
+        var sup = suppliers.profile(supplier);
         if (!"ACTIVE".equals(sup.get("status"))) {
             throw error(CONFLICT, "SUPPLIER_NOT_ACTIVE", "supplierId", "Supplier must be ACTIVE to edit commercial rates.");
         }
@@ -498,7 +498,7 @@ class CommercialCatalog {
     }
 
     private void requireCrewTeamEligibility(UUID supplierId, String teamType) {
-        var sup = store.row(CatalogStore.Table.SUPPLIER, supplierId, null);
+        var sup = suppliers.profile(supplierId);
         if (!"ACTIVE".equals(sup.get("status")) || !"CREW".equals(sup.get("kind"))) {
             throw error(CONFLICT, "TEAM_SUPPLIER_INELIGIBLE", "supplierId",
                     "Only ACTIVE CREW suppliers can propose or approve crew teams.");
