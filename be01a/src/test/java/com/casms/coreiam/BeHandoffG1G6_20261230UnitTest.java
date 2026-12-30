@@ -191,5 +191,6 @@ class BeHandoffG1G6_20261230UnitTest {
         assertThat(voyageSrc).doesNotContain("cần OPS điều phối");
         assertThat(itinSrc).doesNotContain("chưa được remap/gỡ");
         assertThat(itinSrc).doesNotContain("saleCloseAt sau giờ khởi hành mới.");
+        assertThat(itinSrc).doesNotContain("cruise_regulation(cruise_id, regulation_id, attached_by)");
     }
 }

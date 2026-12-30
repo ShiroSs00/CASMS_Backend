@@ -1011,12 +1011,13 @@ class ItineraryService {
             for (UUID regId : tv.standardRegulationIds()) {
                 if (regId == null) continue;
                 store.jdbc.update("""
-                        INSERT INTO casms_core.cruise_regulation(cruise_id, regulation_id, attached_by)
-                        SELECT ?, r.id, ?
+                        INSERT INTO casms_core.cruise_regulation(cruise_id, regulation_id, regulation_code,
+                            regulation_version, scope_kind, title, body)
+                        SELECT ?, r.id, r.code, r.version, r.scope_kind, r.title, r.body
                         FROM casms_core.regulation r
                         WHERE r.id = ? AND r.status = 'ACTIVE'
-                        ON CONFLICT (cruise_id, regulation_id) DO NOTHING
-                        """, cruiseId, actorId, regId);
+                        ON CONFLICT DO NOTHING
+                        """, cruiseId, regId);
             }
         }
     }
