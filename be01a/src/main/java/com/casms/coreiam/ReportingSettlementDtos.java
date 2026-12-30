@@ -19,7 +19,16 @@ final class ReportingSettlementDtos {
     record CruiseCostVerificationView(UUID id, UUID cruiseId, String costGroup, String costType, String description,
                                       long estimatedVnd, Long actualVnd, String verificationStatus,
                                       String evidenceRef, UUID submittedBy, Instant submittedAt,
-                                      UUID verifiedBy, Instant verifiedAt, String returnReason, long revision) {}
+                                      UUID verifiedBy, Instant verifiedAt, String returnReason, long revision,
+                                      String cruiseCode, String cruiseTitle) {
+        CruiseCostVerificationView(UUID id, UUID cruiseId, String costGroup, String costType, String description,
+                                   long estimatedVnd, Long actualVnd, String verificationStatus,
+                                   String evidenceRef, UUID submittedBy, Instant submittedAt,
+                                   UUID verifiedBy, Instant verifiedAt, String returnReason, long revision) {
+            this(id, cruiseId, costGroup, costType, description, estimatedVnd, actualVnd, verificationStatus,
+                    evidenceRef, submittedBy, submittedAt, verifiedBy, verifiedAt, returnReason, revision, null, null);
+        }
+    }
     record CruiseCostHistoryView(UUID id, UUID cruiseCostId, UUID cruiseId, String action,
                                  Long previousActualVnd, Long newActualVnd,
                                  String previousStatus, String newStatus,
@@ -65,7 +74,22 @@ final class ReportingSettlementDtos {
                                   long paidAmountVnd, long outstandingAmountVnd,
                                   long revision, UUID createdBy, Instant createdAt,
                                   UUID finalizedBy, Instant finalizedAt,
-                                  List<SettlementLineView> lines, List<SettlementPaymentView> payments) {}
+                                  List<SettlementLineView> lines, List<SettlementPaymentView> payments,
+                                  String supplierName, String cruiseCode) {
+        SupplierSettlementView(UUID id, String settlementCode, UUID cruiseId, UUID supplierId,
+                               String settlementType, String status, String paymentProgressStatus,
+                               long grossAmountVnd, long commissionAmountVnd, long payableAmountVnd,
+                               long adjustmentAmountVnd, long approvedAmountVnd,
+                               long paidAmountVnd, long outstandingAmountVnd,
+                               long revision, UUID createdBy, Instant createdAt,
+                               UUID finalizedBy, Instant finalizedAt,
+                               List<SettlementLineView> lines, List<SettlementPaymentView> payments) {
+            this(id, settlementCode, cruiseId, supplierId, settlementType, status, paymentProgressStatus,
+                    grossAmountVnd, commissionAmountVnd, payableAmountVnd, adjustmentAmountVnd, approvedAmountVnd,
+                    paidAmountVnd, outstandingAmountVnd, revision, createdBy, createdAt, finalizedBy, finalizedAt,
+                    lines, payments, null, null);
+        }
+    }
 
     // --- BE07-04 & BE07-12: Supplier & ASM Detailed Dashboard (Single Canonical Engine) ---
     record ProductUsageSummary(UUID productId, String productCode, String productName, String unit, long totalQuantity) {}

@@ -95,16 +95,23 @@ final class CruiseDtos {
     record CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                           long estimatedVnd, Long actualVnd, String derivedSource,
                           String verificationStatus, Long revision,
-                          String returnReason, Instant returnedAt) {
+                          String returnReason, Instant returnedAt, String evidenceRef) {
         CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                        long estimatedVnd, Long actualVnd, String derivedSource) {
-            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource, null, null, null, null);
+            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource, null, null, null, null, null);
         }
         CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
                        long estimatedVnd, Long actualVnd, String derivedSource,
                        String verificationStatus, Long revision) {
             this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource,
-                    verificationStatus, revision, null, null);
+                    verificationStatus, revision, null, null, null);
+        }
+        CruiseCostView(UUID id, CostGroup costGroup, CostType costType, String description,
+                       long estimatedVnd, Long actualVnd, String derivedSource,
+                       String verificationStatus, Long revision,
+                       String returnReason, Instant returnedAt) {
+            this(id, costGroup, costType, description, estimatedVnd, actualVnd, derivedSource,
+                    verificationStatus, revision, returnReason, returnedAt, null);
         }
     }
     record CruiseReviewEventView(UUID id, UUID cruiseId, String decision, UUID actorUserId,

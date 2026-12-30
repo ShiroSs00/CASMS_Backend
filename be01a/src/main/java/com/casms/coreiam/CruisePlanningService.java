@@ -378,15 +378,16 @@ class CruisePlanningService {
         int days = positive(body.durationDays());
         if (days > 30) throw error(BAD_REQUEST);
         List<UUID> regIds = body.standardRegulationIds() == null ? List.of() : body.standardRegulationIds();
-        // BUG-BE-01: Normalize itinerarySnapshot so NullNode / empty object never violates jsonb_typeof = 'array' (409)
+        // BUG-BE-01: Reject non-array itinerarySnapshot with structured 400 instead of Postgres CHECK -> 409
         com.fasterxml.jackson.databind.JsonNode snap = body.itinerarySnapshot();
         String itinJson;
-        if (snap == null || snap.isNull() || (snap.isObject() && snap.isEmpty())) {
+        if (snap == null || snap.isNull()) {
             itinJson = "[]";
         } else if (snap.isArray()) {
             itinJson = encode(snap);
         } else {
-            itinJson = "[" + encode(snap) + "]";
+            throw error(BAD_REQUEST, "INVALID_ITINERARY_SNAPSHOT", "itinerarySnapshot",
+                    "itinerarySnapshot must be a JSON array.");
         }
         String tplCode = code(body.code());
         Boolean codeExists = store.jdbc.queryForObject(
@@ -3545,7 +3546,8 @@ class CruisePlanningService {
                         string(r, "verification_status"),
                         r.get("revision") == null ? null : ((Number) r.get("revision")).longValue(),
                         string(r, "return_reason"),
-                        instant(r, "returned_at"))).toList();
+                        instant(r, "returned_at"),
+                        string(r, "evidence_ref"))).toList();
     }
 
     private ShipInspectionView requireInspection(UUID cruiseId) {

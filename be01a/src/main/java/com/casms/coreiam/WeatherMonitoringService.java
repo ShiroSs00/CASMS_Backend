@@ -476,10 +476,30 @@ class WeatherMonitoringService {
     WeatherBulletinView createOfficialBulletin(CorePrincipal actor, WeatherBulletinCreate body) {
         store.authorize(actor, OPERATIONS_MANAGER);
         required(body);
+        // BUG-BE-02: Return structured field-level 400 errors on missing required fields, and gracefully default optional metadata.
+        if (body.externalEventId() == null || body.externalEventId().isBlank()) {
+            throw error(BAD_REQUEST, "EXTERNAL_EVENT_ID_REQUIRED", "externalEventId", "externalEventId is required.");
+        }
+        if (body.issuer() == null || body.issuer().isBlank()) {
+            throw error(BAD_REQUEST, "ISSUER_REQUIRED", "issuer", "issuer is required.");
+        }
+        if (body.hazardType() == null || body.hazardType().isBlank()) {
+            throw error(BAD_REQUEST, "HAZARD_TYPE_REQUIRED", "hazardType", "hazardType is required.");
+        }
+        if (body.officialSeverity() == null || body.officialSeverity().isBlank()) {
+            throw error(BAD_REQUEST, "OFFICIAL_SEVERITY_REQUIRED", "officialSeverity", "officialSeverity is required.");
+        }
+        if (body.title() == null || body.title().isBlank()) {
+            throw error(BAD_REQUEST, "TITLE_REQUIRED", "title", "title is required.");
+        }
+        if (body.effectiveFrom() == null) {
+            throw error(BAD_REQUEST, "EFFECTIVE_FROM_REQUIRED", "effectiveFrom", "effectiveFrom is required.");
+        }
+        if (body.expiresAt() == null) {
+            throw error(BAD_REQUEST, "EXPIRES_AT_REQUIRED", "expiresAt", "expiresAt is required.");
+        }
         String extId = text(body.externalEventId(), 120);
         String issuer = text(body.issuer(), 200);
-        // BUG-BE-02: Gracefully default optional metadata fields (sourceReference, regionCode, summary)
-        // when omitted by manual ingestion UI so valid bulletins do not fail with generic 400.
         String srcUrl = optional(body.sourceUrl(), 500);
         String srcRef = (body.sourceReference() == null || body.sourceReference().isBlank())
                 ? (srcUrl != null ? srcUrl : "MANUAL_INGESTION:" + extId)
@@ -493,8 +513,8 @@ class WeatherMonitoringService {
         String summary = (body.summary() == null || body.summary().isBlank())
                 ? title
                 : text(body.summary(), 2000);
-        Instant effFrom = required(body.effectiveFrom());
-        Instant expAt = required(body.expiresAt());
+        Instant effFrom = body.effectiveFrom();
+        Instant expAt = body.expiresAt();
         if (!expAt.isAfter(effFrom)) {
             throw error(BAD_REQUEST, "INVALID_BULLETIN_WINDOW", "expiresAt",
                     "expiresAt must be strictly after effectiveFrom.");

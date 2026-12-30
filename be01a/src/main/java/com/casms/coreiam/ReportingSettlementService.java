@@ -168,22 +168,27 @@ class ReportingSettlementService {
     List<CruiseCostVerificationView> listFinanceCosts(CorePrincipal actor, UUID cruiseId, String verificationStatus,
                                                       String costGroup, String costType) {
         store.authorize(actor, FINANCE_OFFICER, OPERATIONS_MANAGER);
-        StringBuilder sql = new StringBuilder("SELECT * FROM casms_core.cruise_cost WHERE true");
+        StringBuilder sql = new StringBuilder("""
+                SELECT cc.*, c.code AS cruise_code, c.title AS cruise_title
+                FROM casms_core.cruise_cost cc
+                JOIN casms_core.cruise c ON c.id = cc.cruise_id
+                WHERE true
+                """);
         List<Object> params = new ArrayList<>();
-        if (cruiseId != null) { sql.append(" AND cruise_id = ?"); params.add(cruiseId); }
+        if (cruiseId != null) { sql.append(" AND cc.cruise_id = ?"); params.add(cruiseId); }
         if (verificationStatus != null && !verificationStatus.isBlank()) {
-            sql.append(" AND verification_status = ?");
+            sql.append(" AND cc.verification_status = ?");
             params.add(verificationStatus.trim().toUpperCase(Locale.ROOT));
         }
         if (costGroup != null && !costGroup.isBlank()) {
-            sql.append(" AND cost_group = ?");
+            sql.append(" AND cc.cost_group = ?");
             params.add(costGroup.trim().toUpperCase(Locale.ROOT));
         }
         if (costType != null && !costType.isBlank()) {
-            sql.append(" AND cost_type = ?");
+            sql.append(" AND cc.cost_type = ?");
             params.add(costType.trim().toUpperCase(Locale.ROOT));
         }
-        sql.append(" ORDER BY submitted_at DESC NULLS LAST, created_at DESC");
+        sql.append(" ORDER BY cc.submitted_at DESC NULLS LAST, cc.created_at DESC");
         return store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
                 .map(this::toCostVerificationView).toList();
     }
@@ -2282,7 +2287,13 @@ class ReportingSettlementService {
     // ========================================================================
 
     private SupplierSettlementView loadSettlement(UUID id) {
-        var s = store.one("SELECT * FROM casms_core.supplier_settlement WHERE id = ?", id);
+        var s = store.one("""
+                SELECT ss.*, sup.name AS supplier_name, c.code AS cruise_code
+                FROM casms_core.supplier_settlement ss
+                LEFT JOIN casms_core.supplier sup ON sup.id = ss.supplier_id
+                LEFT JOIN casms_core.cruise c ON c.id = ss.cruise_id
+                WHERE ss.id = ?
+                """, id);
         var lines = store.jdbc.queryForList(
                 "SELECT * FROM casms_core.supplier_settlement_line WHERE settlement_id = ? ORDER BY created_at, id", id)
                 .stream().map(r -> new SettlementLineView(
@@ -2307,7 +2318,8 @@ class ReportingSettlementService {
                 longVal(s, "gross_amount_vnd"), longVal(s, "commission_amount_vnd"),
                 longVal(s, "payable_amount_vnd"), longVal(s, "adjustment_amount_vnd"), approved,
                 paid, out, longVal(s, "revision"), uuid(s, "created_by"), instant(s, "created_at"),
-                uuid(s, "finalized_by"), instant(s, "finalized_at"), lines, payments);
+                uuid(s, "finalized_by"), instant(s, "finalized_at"), lines, payments,
+                string(s, "supplier_name"), string(s, "cruise_code"));
     }
 
     private void recordCostHistory(UUID costId, UUID cruiseId, String action, Long prevActual, Long newActual,
@@ -2329,7 +2341,8 @@ class ReportingSettlementService {
                 string(r, "verification_status"), string(r, "evidence_ref"),
                 uuid(r, "submitted_by"), instant(r, "submitted_at"),
                 uuid(r, "verified_by"), instant(r, "verified_at"),
-                string(r, "return_reason"), longVal(r, "revision"));
+                string(r, "return_reason"), longVal(r, "revision"),
+                string(r, "cruise_code"), string(r, "cruise_title"));
     }
 
     private ReportMetadata meta(String basis, LocalDate from, LocalDate to, String completeness, String semantics) {

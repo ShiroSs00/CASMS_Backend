@@ -122,7 +122,13 @@ final class FleetDtos {
 
     record PortCreate(String code, String name, String countryCode) {}
     record DestinationCreate(String code, String name, String details) {}
-    record Port(UUID id, String code, String name, String countryCode) {}
+    record Port(UUID id, String code, String name, String countryCode,
+                String status, String pointKind, boolean shoreAccessConfirmed,
+                boolean hasCoordinates, java.math.BigDecimal latitude, java.math.BigDecimal longitude) {
+        Port(UUID id, String code, String name, String countryCode) {
+            this(id, code, name, countryCode, "ACTIVE", "PORT", false, false, null, null);
+        }
+    }
     record Destination(UUID id, UUID portId, String code, String name, String details) {}
     record ShoreLocation(UUID portId, UUID destinationId, String operatingConditions) {}
     record OnboardPlacement(UUID offeringId, UUID modelVersionId, UUID shipAreaId, String operatingConditions,
