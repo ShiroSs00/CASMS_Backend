@@ -133,7 +133,7 @@ class PostgresUiV1BeBusinessHardeningTest {
         // SERVICE_ACTIVITY supplier -> can_create_team=false, allowed_team_types=[], POST /teams -> 409
         UUID svcSupId = createActiveSupplier(asm, "SERVICE_ACTIVITY", List.of("ONBOARD_SERVICE"));
         String svcSup = token(HumanRole.SUPPLIER, svcSupId);
-        var svcProfile = expect("GET", "/api/supplier/me/profile", svcSup, null, 200);
+        var svcProfile = expect("GET", "/api/suppliers/" + svcSupId, svcSup, null, 200);
         assertThat(svcProfile.path("can_create_team").asBoolean()).isFalse();
         assertThat(svcProfile.path("allowed_team_types").size()).isZero();
 
@@ -159,7 +159,7 @@ class PostgresUiV1BeBusinessHardeningTest {
         // CREW supplier with SHIP_CREW only -> allowed_team_types=[SHIP_CREW], HOUSEKEEPING_CREW rejected with 409
         UUID crewSupId = createActiveSupplier(asm, "CREW", List.of("SHIP_CREW"));
         String crewSup = token(HumanRole.SUPPLIER, crewSupId);
-        var crewProfile = expect("GET", "/api/supplier/me/profile", crewSup, null, 200);
+        var crewProfile = expect("GET", "/api/suppliers/" + crewSupId, crewSup, null, 200);
         assertThat(crewProfile.path("can_create_team").asBoolean()).isTrue();
         assertThat(crewProfile.path("allowed_team_types").get(0).asText()).isEqualTo("SHIP_CREW");
 

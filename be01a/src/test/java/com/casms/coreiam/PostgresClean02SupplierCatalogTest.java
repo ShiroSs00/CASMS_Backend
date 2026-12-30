@@ -314,7 +314,7 @@ class PostgresClean02SupplierCatalogTest {
         // Once cruise is COMPLETED, historical dependency does NOT block retiring offering/rate/contract
         jdbc.update("UPDATE casms_core.cruise SET status = 'COMPLETED' WHERE id = ?", cruiseId);
         expect("POST", "/api/suppliers/" + svcId + "/contracts/" + kFutureId + "/rates/" + rateFutureId + "/retire",
-                finance, Map.of("revision", 1), 200);
+                finance, Map.of("revision", rateFutureRev), 200);
         expect("POST", "/api/supplier/me/offerings/" + offId + "/retire",
                 svcUser, Map.of("revision", 1), 200);
     }
