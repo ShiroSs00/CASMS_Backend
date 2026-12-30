@@ -446,15 +446,15 @@ class PostgresFleetTest {
         int latestVersion = jdbc.queryForObject(
                 "select max(CAST(version AS integer)) from public.flyway_schema_history where success and version ~ '^[0-9]+$'",
                 Integer.class);
-        assertThat(latestVersion).isEqualTo(49);
+        assertThat(latestVersion).isEqualTo(50);
         int successCount = jdbc.queryForObject("select count(*) from public.flyway_schema_history where success", Integer.class);
         boolean isBaselineLineage = Boolean.TRUE.equals(jdbc.queryForObject(
                 "select exists (select 1 from public.flyway_schema_history where success and type = 'SQL_BASELINE' and version = '40')",
                 Boolean.class));
         if (isBaselineLineage) {
-            assertThat(successCount).isGreaterThanOrEqualTo(10);
+            assertThat(successCount).isGreaterThanOrEqualTo(11);
         } else {
-            assertThat(successCount).isEqualTo(49);
+            assertThat(successCount).isEqualTo(50);
         }
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
@@ -608,8 +608,9 @@ class PostgresFleetTest {
         var rate = expect("POST", "/api/supplier/me/contracts/" + id(contract) + "/rates", supplier,
             Map.of("offeringId", offeringId, "priceVnd", 123000, "commissionRate", new java.math.BigDecimal("0.2"),
                 "effectiveFrom", today, "effectiveTo", today.plusDays(10)), 201);
+        // BE-02 (UI-07): Direct rate activation on ACTIVE contract makes placement operationally eligible immediately
         assertThat(expect("GET", placement, manager, null, 200).path("items").get(0)
-            .path("operationallyEligible").asBoolean()).isFalse();
+            .path("operationallyEligible").asBoolean()).isTrue();
         expect("POST", contractPath + "/rates/" + id(rate) + "/approve", finance, Map.of("revision", rate.path("revision").asLong()), 200);
         var eligible = expect("GET", placement, manager, null, 200).path("items").get(0);
         assertThat(eligible.path("operationallyEligible").asBoolean()).isTrue();

@@ -15619,7 +15619,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "": "#/components/schemas/RateRow"
+                  "$ref": "#/components/schemas/RateRow"
                 }
               }
             }
@@ -15629,7 +15629,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -15639,7 +15639,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -15649,7 +15649,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -15659,7 +15659,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -15669,7 +15669,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
