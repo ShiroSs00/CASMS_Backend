@@ -397,7 +397,7 @@ class VoyagePortOperationsService {
                     BigDecimal vmaxSec = vmax.multiply(BigDecimal.valueOf(Math.max(0L, sec)));
                     if (sec <= 0 || dTimes3600.compareTo(vmaxSec) > 0) {
                         exceedsMaxSpeed = true;
-                        discrepancyNote = "Sự kiện thực tế ghi nhận thời gian chặng ngắn hơn giới hạn tốc độ tối đa (" + vmax + " kn); đã đánh dấu để OPS kiểm chứng, không chặn lưu lịch sử thực tế.";
+                        discrepancyNote = "Sự kiện thực tế ghi nhận thời gian chặng ngắn hơn giới hạn tốc độ tối đa (" + vmax + " kn); đã đánh dấu để bộ phận điều hành kiểm chứng, không chặn lưu lịch sử thực tế.";
                     }
                 }
             }
@@ -712,7 +712,7 @@ class VoyagePortOperationsService {
         if (effectiveReturn != null && approvedReturnAt != null && effectiveReturn.isAfter(approvedReturnAt)) {
             long overMin = Duration.between(approvedReturnAt, effectiveReturn).toMinutes();
             flags.add(new DownstreamConflictFlag("RETURN_BOUNDARY_EXCEEDED", "HIGH", cruiseId,
-                    "Dự kiến kết thúc chuyến vượt mốc kết thúc đã duyệt " + overMin + " phút — cần chuyển OPS xem xét."));
+                    "Dự kiến kết thúc chuyến vượt mốc kết thúc đã duyệt " + overMin + " phút — cần chuyển bộ phận điều hành xem xét."));
             var nextCruises = store.jdbc.queryForList("""
                     SELECT id, code, departure_at FROM casms_core.cruise
                     WHERE ship_id = ? AND id <> ? AND status IN ('APPROVED', 'IN_PROGRESS')
@@ -720,7 +720,7 @@ class VoyagePortOperationsService {
                     """, shipId, cruiseId, Timestamp.from(effectiveReturn), Timestamp.from(approvedReturnAt));
             for (var nc : nextCruises) {
                 flags.add(new DownstreamConflictFlag("NEXT_VOYAGE_TURNAROUND_CONFLICT", "HIGH", uuid(nc, "id"),
-                        "Nguy cơ trùng khung khởi hành chuyến kế tiếp " + string(nc, "code") + " — cần OPS điều phối."));
+                        "Nguy cơ trùng khung khởi hành chuyến kế tiếp " + string(nc, "code") + " — cần bộ phận điều hành điều phối."));
             }
         }
         return flags;

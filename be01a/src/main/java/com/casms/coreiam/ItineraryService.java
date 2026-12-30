@@ -1248,6 +1248,7 @@ class ItineraryService {
                                 "ROUTE_NOT_APPLICABLE", "TOUR_LOCATION_MISMATCH",
                                 "ROUTE_DISTANCE_UNVERIFIED", "SHIP_MAX_SPEED_UNVERIFIED",
                                 "TEAM_CONTRACT_EXPIRED", "TEAM_CONTRACT_EXPIRED_AFTER_SHIFT",
+                                "CONTRACT_OUT_OF_RANGE", "RATE_OUT_OF_RANGE",
                                 "CONTRACT_EXPIRED_AFTER_SHIFT", "RATE_EXPIRED_AFTER_SHIFT",
                                 "CONTRACT_DATE_OUT_OF_RANGE", "RATE_DATE_OUT_OF_RANGE",
                                 "ROUTE_EXPIRED_AFTER_SHIFT", "SHORE_TERMS_MISSING",
@@ -2664,10 +2665,10 @@ class ItineraryService {
             CruiseStopDetail targetStop = candidateById.get(targetStopId);
             if (targetStop == null) {
                 affected.add(new AffectedEntitySummary("OFFERING_WINDOW", winId, "ORPHANED",
-                        "Điểm dừng đã bị xóa nhưng tour " + string(w, "offering_name") + " chưa được remap/gỡ."));
+                        "Điểm dừng đã bị xóa nhưng tour " + string(w, "offering_name") + " chưa được gán lại sang điểm dừng khác hoặc gỡ bỏ."));
                 issues.add(new FeasibilityIssue("ORPHANED_OFFERING_WINDOW", IssueSeverity.BLOCKER, "COMMIT",
                         "OFFERING_WINDOW", winId, "cruisePortId", targetStopId, "EXISTING_STOP", "UUID", null,
-                        List.of(winId), "Phải remap hoặc gỡ hoạt động liên kết trước khi xóa điểm dừng."));
+                        List.of(winId), "Phải gán lại sang điểm dừng khác hoặc gỡ hoạt động liên kết trước khi xóa điểm dừng."));
                 continue;
             }
             // FE-F02: Verify target stop shore access & port location match (especially on REMAP!)
@@ -2691,7 +2692,7 @@ class ItineraryService {
                         "Tour " + string(w, "offering_name") + " không thuộc cảng của điểm dừng đích."));
                 issues.add(new FeasibilityIssue("TOUR_LOCATION_MISMATCH", IssueSeverity.BLOCKER, "COMMIT",
                         "OFFERING_WINDOW", winId, "cruisePortId", targetStop.portId(), destPortId, "UUID", null,
-                        List.of(winId, targetStopId), "Không thể remap tour sang điểm dừng thuộc cảng khác."));
+                        List.of(winId, targetStopId), "Không thể gán lại tour sang điểm dừng thuộc cảng khác."));
             }
             Instant wStart = instant(w, "starts_at");
             Instant wEnd = instant(w, "ends_at");
@@ -2725,7 +2726,7 @@ class ItineraryService {
         long teamCostDelta = 0L;
 
         if (saleClose.isAfter(dep)) {
-            affected.add(new AffectedEntitySummary("CRUISE", cruiseId, "CONFLICT", "saleCloseAt sau giờ khởi hành mới."));
+            affected.add(new AffectedEntitySummary("CRUISE", cruiseId, "CONFLICT", "Thời điểm đóng bán nằm sau giờ khởi hành mới."));
             issues.add(new FeasibilityIssue("SALE_CLOSE_AFTER_DEPARTURE", IssueSeverity.BLOCKER, "SUBMIT",
                     "CRUISE", cruiseId, "saleCloseAt", saleClose.toString(), dep.toString(), "TIMESTAMP", null,
                     List.of(cruiseId), "Hạn đóng bán phải trước hoặc bằng giờ khởi hành mới."));
