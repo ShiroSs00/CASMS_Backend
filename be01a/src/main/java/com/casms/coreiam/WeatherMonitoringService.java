@@ -570,7 +570,7 @@ class WeatherMonitoringService {
                 long schedRev = count(st, "schedule_revision");
                 String dedupKey = "BULLETIN:" + extId + ":REV:" + schedRev;
                 String reason = "[BẢN TIN CHÍNH THỨC - " + issuer + " v" + nextVer + "] " + title
-                        + " (Nguồn: " + srcRef + "; ghi nhận thủ công MANUAL_INGESTION).";
+                        + " (Nguồn: " + srcRef + "; ghi nhận thủ công).";
                 Map<String, Object> vals = new LinkedHashMap<>();
                 vals.put("externalEventId", extId);
                 vals.put("issuer", issuer);

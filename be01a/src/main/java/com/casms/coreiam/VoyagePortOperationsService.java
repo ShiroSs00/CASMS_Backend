@@ -300,7 +300,7 @@ class VoyagePortOperationsService {
                 if (!eventType.equals(string(row, "event_type"))
                         || !actualAt.equals(instant(row, "actual_at"))
                         || !Objects.equals(body.supersedesEventId(), uuid(row, "supersedes_event_id"))
-                        || !Objects.equals(optional(body.operationalNote(), 500), string(row, "operational_note"))
+                        || !Objects.equals(optional(body.operationalNote(), 1000), string(row, "operational_note"))
                         || !Objects.equals(optional(body.correctionReason(), 500), string(row, "correction_reason"))) {
                     throw error(CONFLICT);
                 }

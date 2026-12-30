@@ -107,7 +107,7 @@ if [ "$LEGACY_COUNT" != "0" ]; then
 fi
 echo "OK: Zero legacy objects in public schema"
 
-echo "[5/8] Verifying Flyway history (B40 + V41..V48) and exact checksums..."
+echo "[5/8] Verifying Flyway history (B40 + V41..V49) and exact checksums..."
 FLYWAY_EXISTS="$(run_psql "SELECT CASE WHEN to_regclass('public.flyway_schema_history') IS NULL THEN '0' ELSE '1' END;")"
 if [ "$FLYWAY_EXISTS" != "1" ]; then
   echo "FAIL: Missing public.flyway_schema_history" >&2
@@ -119,8 +119,8 @@ if [ "$FAILED_MIGRATIONS" != "0" ]; then
   exit 1
 fi
 LATEST_VERSION="$(run_psql "SELECT COALESCE(max(CAST(version AS integer)), 0) FROM public.flyway_schema_history WHERE success = true AND version ~ '^[0-9]+$';")"
-if [ "$LATEST_VERSION" -lt 43 ] || [ "$LATEST_VERSION" -gt 48 ]; then
-  echo "FAIL: Unsupported latest Flyway schema version '${LATEST_VERSION}' (supported: 43..48)" >&2
+if [ "$LATEST_VERSION" -lt 43 ] || [ "$LATEST_VERSION" -gt 49 ]; then
+  echo "FAIL: Unsupported latest Flyway schema version '${LATEST_VERSION}' (supported: 43..49)" >&2
   exit 1
 fi
 if [ -n "$REQUIRE_VERSION" ] && [ "$LATEST_VERSION" -lt "$REQUIRE_VERSION" ]; then
@@ -163,6 +163,7 @@ if [ "$LATEST_VERSION" -ge 45 ]; then check_migration_checksum 45 623199981; fi
 if [ "$LATEST_VERSION" -ge 46 ]; then check_migration_checksum 46 37121133; fi
 if [ "$LATEST_VERSION" -ge 47 ]; then check_migration_checksum 47 -1027431378; fi
 if [ "$LATEST_VERSION" -ge 48 ]; then check_migration_checksum 48 467536327; fi
+if [ "$LATEST_VERSION" -ge 49 ]; then check_migration_checksum 49 997331537; fi
 
 MATCHED_COUNT="$((LATEST_VERSION - 39))"
 echo "OK: Flyway B40+V41..V${LATEST_VERSION} history & checksums verified (${MATCHED_COUNT}/${MATCHED_COUNT})"
@@ -171,7 +172,7 @@ echo "[6/8] Verifying exact Clean Core base table count for V${LATEST_VERSION}..
 case "$LATEST_VERSION" in
   43|44|45) EXPECTED_TABLES="102" ;;
   46)       EXPECTED_TABLES="103" ;;
-  47|48)    EXPECTED_TABLES="107" ;;
+  47|48|49) EXPECTED_TABLES="107" ;;
   *)
     echo "FAIL: No table count contract for Flyway version ${LATEST_VERSION}" >&2
     exit 1
@@ -262,7 +263,7 @@ BOOKING_COUNT="$(run_psql "SELECT count(*) FROM casms_core.booking;")"
 INSPECTION_COUNT="$(run_psql "SELECT count(*) FROM casms_core.ship_inspection;")"
 
 if [ "$VERIFY_MODE" = "initial" ]; then
-  if [ "$LATEST_VERSION" = "47" ] || [ "$LATEST_VERSION" = "48" ]; then
+  if [ "$LATEST_VERSION" = "47" ] || [ "$LATEST_VERSION" = "48" ] || [ "$LATEST_VERSION" = "49" ]; then
     if [ "$USER_COUNT" -lt 3180 ] || [ "$CRUISE_COUNT" -lt 234 ] || [ "$BOOKING_COUNT" -lt 3671 ] || [ "$INSPECTION_COUNT" -lt 234 ]; then
       echo "FAIL: Initial V47 cutover requires restored DATA-03 HF03 baseline (users=${USER_COUNT}, cruises=${CRUISE_COUNT}, bookings=${BOOKING_COUNT}, inspections=${INSPECTION_COUNT})" >&2
       exit 1

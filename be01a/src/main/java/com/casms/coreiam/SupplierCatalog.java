@@ -33,8 +33,11 @@ class SupplierCatalog {
         var params = new java.util.ArrayList<Object>();
         if (kindParam != null && !kindParam.isBlank()) {
             String normKind = kindParam.trim().toUpperCase(java.util.Locale.ROOT);
-            if (!java.util.Set.of("SERVICE", "CREW").contains(normKind)) {
-                throw error(BAD_REQUEST, "INVALID_SUPPLIER_KIND", "kind", "kind must be SERVICE or CREW.");
+            if ("SERVICE".equals(normKind)) {
+                normKind = "SERVICE_ACTIVITY";
+            }
+            if (!java.util.Set.of("SERVICE_ACTIVITY", "CREW").contains(normKind)) {
+                throw error(BAD_REQUEST, "INVALID_SUPPLIER_KIND", "kind", "kind must be SERVICE_ACTIVITY or CREW.");
             }
             if (actor.role() != SHIP_MANAGER || "CREW".equals(normKind)) {
                 where.append(" AND kind = ?");
@@ -54,7 +57,7 @@ class SupplierCatalog {
         String baseFields = actor.role() == ACTIVITY_SERVICE_MANAGER ? PROFILE : BASIC;
         String selectFields = (actor.role() == FINANCE_OFFICER || actor.role() == ACTIVITY_SERVICE_MANAGER || actor.role() == OPERATIONS_MANAGER)
                 ? baseFields
-                  + ", (SELECT count(*)::int FROM casms_core.supplier_contract sc WHERE sc.supplier_id = casms_core.supplier.id AND sc.status = 'DRAFT') AS pending_contract_count"
+                  + ", (SELECT count(*)::int FROM casms_core.supplier_contract sc WHERE sc.supplier_id = casms_core.supplier.id AND sc.status = 'DRAFT' AND sc.submitted_at IS NOT NULL) AS pending_contract_count"
                   + ", (SELECT count(*)::int FROM casms_core.contract_offering cr WHERE cr.supplier_id = casms_core.supplier.id AND cr.status = 'PROPOSED') AS pending_rate_count"
                 : baseFields;
         return store.page(selectFields, "casms_core.supplier",

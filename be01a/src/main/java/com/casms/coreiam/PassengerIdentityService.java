@@ -162,6 +162,9 @@ class PassengerIdentityService {
         String email = PhoneNormalizer.normalizeEmailOptional(req.personalEmail());
         String nat = normalizeNationalityOptional(req.nationality());
         String fullName = trimOrNull(req.fullName());
+        if (req.dateOfBirth() != null && req.dateOfBirth().isAfter(LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")))) {
+            throw error(BAD_REQUEST, "INVALID_DATE_OF_BIRTH", "dateOfBirth", "Date of birth cannot be in the future.");
+        }
 
         // Serialize registration vs concurrent auto-provisioning on the same canonical phone
         jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended('casms-phone:' || ?, 0))",
@@ -217,6 +220,9 @@ class PassengerIdentityService {
         String email = PhoneNormalizer.normalizeEmailOptional(req.personalEmail());
         String nat = normalizeNationalityOptional(req.nationality());
         String fullName = trimOrNull(req.fullName());
+        if (req.dateOfBirth() != null && req.dateOfBirth().isAfter(LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")))) {
+            throw error(BAD_REQUEST, "INVALID_DATE_OF_BIRTH", "dateOfBirth", "Date of birth cannot be in the future.");
+        }
 
         var rows = jdbc.queryForList("SELECT * FROM casms_core.passenger_profile WHERE user_id = ? FOR UPDATE", actor.id());
         if (rows.isEmpty()) {
