@@ -650,7 +650,7 @@ class WeatherMonitoringService {
                     UPDATE casms_core.weather_alert
                     SET alert_status = 'RETRACTED',
                         alert_revision = ?,
-                        reason = left(reason || ' [RETRACTED: ' || ? || ']', 1000),
+                        reason = left(reason || ' [Đã thu hồi: ' || ? || ']', 1000),
                         material_update_count = material_update_count + 1,
                         last_material_change_at = ?,
                         updated_at = ?
@@ -886,7 +886,7 @@ class WeatherMonitoringService {
                   AND starts_at < ? AND ends_at > ?
                 """, Integer.class, shipId, Timestamp.from(proposedRet), Timestamp.from(proposedDep));
         if (maintConflicts > 0) {
-            conflicts.add("SHIP_MAINTENANCE_CONFLICT: Tàu có " + maintConflicts + " lịch bảo trì trùng khung giờ đề xuất.");
+            conflicts.add("Tàu có " + maintConflicts + " lịch bảo trì trùng khung giờ đề xuất.");
         }
 
         int shipOverlap = store.jdbc.queryForObject("""
@@ -895,7 +895,7 @@ class WeatherMonitoringService {
                   AND departure_at < ? AND return_at > ?
                 """, Integer.class, shipId, cruiseId, Timestamp.from(proposedRet), Timestamp.from(proposedDep));
         if (shipOverlap > 0) {
-            conflicts.add("SHIP_SCHEDULE_COLLISION: Tàu trùng lịch với " + shipOverlap + " chuyến đã cam kết khác.");
+            conflicts.add("Tàu trùng lịch với " + shipOverlap + " chuyến đã cam kết khác.");
         }
 
         LocalDate propDepDate = proposedDep.atZone(VN_ZONE).toLocalDate();
@@ -905,7 +905,7 @@ class WeatherMonitoringService {
                 WHERE cruise_id = ? AND (valid_from > ? OR valid_to < ?)
                 """, Integer.class, cruiseId, Date.valueOf(propDepDate), Date.valueOf(propRetDate));
         if (expiredTeams > 0) {
-            conflicts.add("TEAM_CONTRACT_EXPIRED: " + expiredTeams + " đội thuê ngoài không bao phủ ngày đề xuất.");
+            conflicts.add(expiredTeams + " đội thuê ngoài không bao phủ ngày đề xuất.");
         }
         int expiredOffers = store.jdbc.queryForObject("""
                 SELECT count(*) FROM casms_core.cruise_offering co
@@ -917,12 +917,12 @@ class WeatherMonitoringService {
                 Date.valueOf(propDepDate), Date.valueOf(propRetDate),
                 Date.valueOf(propDepDate), Date.valueOf(propRetDate));
         if (expiredOffers > 0) {
-            conflicts.add("COMMERCIAL_RATE_OUT_OF_RANGE: " + expiredOffers + " dịch vụ thương mại có biểu giá/hợp đồng không bao phủ ngày đề xuất.");
+            conflicts.add(expiredOffers + " dịch vụ thương mại có biểu giá hoặc hợp đồng không bao phủ ngày đề xuất.");
         }
 
         if (!"DRAFT".equals(status) || openForSale || activeBookings > 0) {
-            advisories.add("Chuyến đã duyệt/mở bán/có booking hoặc đang vận hành: hệ thống KHÔNG tự động dời lịch, KHÔNG ép về DRAFT và KHÔNG thay đổi booking/quyền lợi/chứng từ đã khóa.");
-            advisories.add("Cần quyết định chính sách chính thức từ Product Owner (POST_APPROVAL_RESCHEDULE_DECISION_REQUIRED) trước khi thực hiện sửa đổi sau phê duyệt.");
+            advisories.add("Chuyến đã duyệt, đang mở bán, có đặt chỗ hoặc đang vận hành: hệ thống không tự động dời lịch, không đưa về bản nháp và không thay đổi đặt chỗ, quyền lợi hay chứng từ đã khóa.");
+            advisories.add("Cần quyết định phê duyệt chính thức từ cấp quản lý trước khi thực hiện sửa đổi lịch trình sau phê duyệt.");
             return new WeatherReschedulePreviewResponse(
                     cruiseId, string(cruise, "code"), status, openForSale, count(cruise, "revision"),
                     curDep, curRet, proposedDep, proposedRet,
@@ -931,9 +931,9 @@ class WeatherMonitoringService {
                     proposedForecastCov, List.copyOf(conflicts), List.copyOf(advisories));
         }
 
-        advisories.add("Chuyến đang ở trạng thái DRAFT: sử dụng quy trình cập nhật lịch trình chuẩn (PUT /api/cruises/{id}/itinerary) với If-Match/revision và quy trình phê duyệt chuẩn.");
+        advisories.add("Chuyến đang ở trạng thái bản nháp: vui lòng cập nhật lịch trình theo quy trình tiêu chuẩn và gửi phê duyệt lại.");
         if (staleReviews > 0) {
-            advisories.add("Thay đổi lịch trình sẽ làm " + staleReviews + " bản rà soát thời tiết cũ chuyển sang cần rà soát lại (NEEDS_RE_REVIEW).");
+            advisories.add("Thay đổi lịch trình sẽ làm " + staleReviews + " bản rà soát thời tiết cũ chuyển sang trạng thái cần rà soát lại.");
         }
         return new WeatherReschedulePreviewResponse(
                 cruiseId, string(cruise, "code"), status, openForSale, count(cruise, "revision"),
