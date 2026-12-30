@@ -1,8 +1,11 @@
 package com.casms.coreiam;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -183,13 +186,23 @@ class CommercialCatalog {
     @Transactional
     Map<String, Object> proposeRate(CorePrincipal actor, UUID contract, Rate body) {
         UUID supplier = store.lockOwn(actor);
+        var sup = store.row(CatalogStore.Table.SUPPLIER, supplier, null);
+        if (!"ACTIVE".equals(sup.get("status"))) {
+            throw error(CONFLICT, "SUPPLIER_NOT_ACTIVE", "supplierId", "Supplier must be ACTIVE to set commercial rates.");
+        }
         var parent = store.row(CONTRACT, contract, supplier);
         var offering = store.row(OFFERING, required(body.offeringId()), supplier);
         LocalDate today = time.today();
-        requireProposable(parent, today);
-        if ("RETIRED".equals(offering.get("status"))) {
-            throw error(CONFLICT, "OFFERING_RETIRED", "offeringId", "Cannot propose rate for a retired offering.");
+        if (!"ACTIVE".equals(parent.get("status"))) {
+            throw error(CONFLICT, "CONTRACT_NOT_ACTIVE", "contractId",
+                    "Commercial rates can only be created directly on an ACTIVE contract.");
         }
+        time.requireUnexpired(time.date(parent, "valid_to"), today);
+        if (!"ACTIVE".equals(offering.get("status"))) {
+            throw error(CONFLICT, "OFFERING_NOT_ACTIVE", "offeringId",
+                    "Offering must be ACTIVE to set a direct commercial rate.");
+        }
+        requireSupplierOfferingCapability(supplier, offering);
         dateRange(body.effectiveFrom(), body.effectiveTo());
         if (body.effectiveFrom().isBefore(time.date(parent, "valid_from"))
                 || body.effectiveTo().isAfter(time.date(parent, "valid_to"))) {
@@ -197,14 +210,143 @@ class CommercialCatalog {
                     "Rate effective dates must stay within the contract validity window.");
         }
         time.requireUnexpired(body.effectiveTo(), today);
+        lockOffering(body.offeringId(), supplier);
+        var overlaps = overlappingApprovedRates(body.offeringId(), null, body.effectiveFrom(), body.effectiveTo());
+        if (!overlaps.isEmpty()) {
+            throw new IamRuleViolationException(CONFLICT, "RATE_DATE_OVERLAP",
+                    "Rate effective dates overlap an existing active rate for this offering.", overlaps);
+        }
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
-                INSERT INTO casms_core.contract_offering(id, contract_id, supplier_id, offering_id, price_vnd,
-                    commission_rate, effective_from, effective_to, proposed_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO casms_core.contract_offering(
+                    id, contract_id, supplier_id, offering_id, price_vnd,
+                    commission_rate, effective_from, effective_to, status,
+                    activation_mode, direct_activated_by, direct_activated_at,
+                    proposed_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'DIRECT', ?, now(), ?, ?)
                 """, id, contract, supplier, body.offeringId(), amount(body.priceVnd()),
-                commission(body.commissionRate()), body.effectiveFrom(), body.effectiveTo(), actor.id(), actor.id());
-        return rate(supplier, contract, id);
+                commission(body.commissionRate()), body.effectiveFrom(), body.effectiveTo(),
+                actor.id(), actor.id(), actor.id());
+        return enrichRateView(rate(supplier, contract, id), today, "DIRECT_CREATED");
+    }
+
+    @Transactional
+    Map<String, Object> editRate(CorePrincipal actor, UUID contract, UUID rateId, RateEdit body) {
+        UUID supplier = store.lockOwn(actor);
+        var sup = store.row(CatalogStore.Table.SUPPLIER, supplier, null);
+        if (!"ACTIVE".equals(sup.get("status"))) {
+            throw error(CONFLICT, "SUPPLIER_NOT_ACTIVE", "supplierId", "Supplier must be ACTIVE to edit commercial rates.");
+        }
+        var parent = store.row(CONTRACT, contract, supplier);
+        var record = rate(supplier, contract, rateId);
+        store.revision(record, body.revision());
+        store.state(record, "APPROVED");
+        LocalDate today = time.today();
+        if (!"ACTIVE".equals(parent.get("status"))) {
+            throw error(CONFLICT, "CONTRACT_NOT_ACTIVE", "contractId", "Contract must be ACTIVE to edit commercial rates.");
+        }
+        time.requireUnexpired(time.date(parent, "valid_to"), today);
+        UUID offeringId = (UUID) record.get("offering_id");
+        var offering = store.row(OFFERING, offeringId, supplier);
+        if (!"ACTIVE".equals(offering.get("status"))) {
+            throw error(CONFLICT, "OFFERING_NOT_ACTIVE", "offeringId", "Offering must be ACTIVE to edit commercial rates.");
+        }
+        requireSupplierOfferingCapability(supplier, offering);
+        BigDecimal newPrice = amount(body.priceVnd());
+        BigDecimal newComm = commission(body.commissionRate());
+        dateRange(body.effectiveFrom(), body.effectiveTo());
+        if (body.effectiveFrom().isBefore(time.date(parent, "valid_from"))
+                || body.effectiveTo().isAfter(time.date(parent, "valid_to"))) {
+            throw error(BAD_REQUEST, "RATE_OUTSIDE_CONTRACT_WINDOW", "effectiveFrom",
+                    "Rate effective dates must stay within the contract validity window.");
+        }
+        time.requireUnexpired(body.effectiveTo(), today);
+        lockOffering(offeringId, supplier);
+
+        int cruiseRefs = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.cruise_offering WHERE rate_id = ?", Integer.class, rateId);
+        int bookingRefs = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.booking_offering_snapshot WHERE rate_id = ?", Integer.class, rateId);
+        boolean unreferencedDirect = (cruiseRefs == 0 && bookingRefs == 0)
+                && "DIRECT".equals(record.get("activation_mode"));
+
+        if (unreferencedDirect) {
+            var overlaps = overlappingApprovedRates(offeringId, rateId, body.effectiveFrom(), body.effectiveTo());
+            if (!overlaps.isEmpty()) {
+                throw new IamRuleViolationException(CONFLICT, "RATE_DATE_OVERLAP",
+                        "Updated rate effective dates overlap another active rate for this offering.", overlaps);
+            }
+            store.changed(store.jdbc.update("""
+                    UPDATE casms_core.contract_offering
+                    SET price_vnd = ?, commission_rate = ?, effective_from = ?, effective_to = ?, updated_by = ?
+                    WHERE id = ? AND supplier_id = ? AND contract_id = ? AND revision = ?
+                    """, newPrice, newComm, body.effectiveFrom(), body.effectiveTo(), actor.id(),
+                    rateId, supplier, contract, body.revision()));
+            return enrichRateView(rate(supplier, contract, rateId), today, "IN_PLACE");
+        }
+
+        // Referenced or legacy rate: preserve historical rate immutable and create a bounded future successor
+        var overlaps = overlappingApprovedRates(offeringId, null, body.effectiveFrom(), body.effectiveTo());
+        if (!overlaps.isEmpty()) {
+            List<IamRuleViolationException.OperationalBlocker> blockers = new ArrayList<>(overlaps);
+            blockers.addAll(committedCruiseBlockersForRate(rateId));
+            throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                    "Referenced or historical rate cannot be overwritten in-place; choose a non-overlapping future effective window for the successor rate.",
+                    blockers);
+        }
+        UUID successorId = UUID.randomUUID();
+        store.jdbc.update("""
+                INSERT INTO casms_core.contract_offering(
+                    id, contract_id, supplier_id, offering_id, price_vnd,
+                    commission_rate, effective_from, effective_to, status,
+                    activation_mode, direct_activated_by, direct_activated_at, predecessor_rate_id,
+                    proposed_by, updated_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'DIRECT', ?, now(), ?, ?, ?)
+                """, successorId, contract, supplier, offeringId, newPrice, newComm,
+                body.effectiveFrom(), body.effectiveTo(), actor.id(), rateId, actor.id(), actor.id());
+        return enrichRateView(rate(supplier, contract, successorId), today, "SUCCESSOR_CREATED");
+    }
+
+    private void requireSupplierOfferingCapability(UUID supplierId, Map<String, Object> offering) {
+        String kind = String.valueOf(offering.get("kind"));
+        String loc = String.valueOf(offering.get("location_type"));
+        String reqCap = "SERVICE".equals(kind) ? "ONBOARD_SERVICE"
+                : ("ONSHORE".equals(loc) ? "SHORE_ACTIVITY" : "ONBOARD_ACTIVITY");
+        Integer cnt = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.supplier_capability WHERE supplier_id = ? AND capability = ?",
+                Integer.class, supplierId, reqCap);
+        if (cnt == null || cnt == 0) {
+            throw error(CONFLICT, "SUPPLIER_CAPABILITY_REQUIRED", "offeringId",
+                    "Supplier lacks required capability " + reqCap + " for this offering.");
+        }
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> overlappingApprovedRates(
+            UUID offeringId, UUID excludeRateId, LocalDate from, LocalDate to) {
+        return store.jdbc.query("""
+                SELECT id AS rate_id, effective_from, effective_to, status
+                FROM casms_core.contract_offering
+                WHERE offering_id = ?
+                  AND (? IS NULL OR id <> ?)
+                  AND status = 'APPROVED'
+                  AND daterange(effective_from, effective_to, '[]') && daterange(?, ?, '[]')
+                ORDER BY effective_from, id
+                """, (rs, rowNum) -> {
+            UUID rid = rs.getObject("rate_id", UUID.class);
+            String window = rs.getDate("effective_from") + ".." + rs.getDate("effective_to");
+            return new IamRuleViolationException.OperationalBlocker(
+                    "RATE", rid, window, "CONTRACT_OFFERING", rs.getString("status"),
+                    "Overlaps active rate " + rid + " (" + window + ")");
+        }, offeringId, excludeRateId, excludeRateId, from, to);
+    }
+
+    private Map<String, Object> enrichRateView(Map<String, Object> row, LocalDate today, String editMode) {
+        Map<String, Object> out = new LinkedHashMap<>(row);
+        LocalDate from = time.date(row, "effective_from");
+        LocalDate to = time.date(row, "effective_to");
+        out.put("eligible", "APPROVED".equals(row.get("status")) && !today.isBefore(from) && !today.isAfter(to));
+        out.put("edit_mode", editMode);
+        return out;
     }
 
     @Transactional
@@ -213,6 +355,16 @@ class CommercialCatalog {
         store.lock(actor, FINANCE_OFFICER);
         var record = rate(supplier, contract, id);
         store.revision(record, body.revision());
+        if ("approve".equals(action) && "APPROVED".equals(record.get("status"))
+                && "DIRECT".equals(record.get("activation_mode"))) {
+            // Idempotent no-op for direct-activated rates (preserves DIRECT provenance without fabricating approved_by)
+            LocalDate today = time.today();
+            var parent = store.row(CONTRACT, contract, supplier);
+            store.state(parent, "ACTIVE");
+            time.requireUnexpired(time.date(parent, "valid_to"), today);
+            time.requireUnexpired(time.date(record, "effective_to"), today);
+            return rate(supplier, contract, id);
+        }
         store.state(record, "retire".equals(action) ? "APPROVED" : "PROPOSED");
         String next = switch (action) {
             case "approve" -> "APPROVED";
@@ -304,11 +456,20 @@ class CommercialCatalog {
         } else {
             store.lock(actor, ACTIVITY_SERVICE_MANAGER);
         }
+        String teamType = required(body.teamType()).name();
+        requireCrewTeamEligibility(supplier, teamType);
         var contract = store.row(CONTRACT, required(body.contractId()), supplier);
         var previous = body.previousTeamId() == null ? null : store.row(TEAM, body.previousTeamId(), supplier);
         requireProposable(contract, time.today());
-        String teamCode = code(body.code());
-        String teamType = required(body.teamType()).name();
+        final UUID supplierId = supplier;
+        String teamCode = (previous != null)
+                ? code(body.code())
+                : resolveOrGenerateCode(body.code(), "TEAM", cand -> {
+                    Integer cnt = store.jdbc.queryForObject(
+                            "SELECT count(*) FROM casms_core.supplier_team WHERE supplier_id = ? AND code = ?",
+                            Integer.class, supplierId, cand);
+                    return cnt != null && cnt > 0;
+                });
         Integer latest = store.jdbc.queryForObject("""
                 SELECT max(version) FROM casms_core.supplier_team WHERE supplier_id = ? AND code = ?
                 """, Integer.class, supplier, teamCode);
@@ -336,6 +497,21 @@ class CommercialCatalog {
         return store.row(TEAM, id, supplier);
     }
 
+    private void requireCrewTeamEligibility(UUID supplierId, String teamType) {
+        var sup = store.row(CatalogStore.Table.SUPPLIER, supplierId, null);
+        if (!"ACTIVE".equals(sup.get("status")) || !"CREW".equals(sup.get("kind"))) {
+            throw error(CONFLICT, "TEAM_SUPPLIER_INELIGIBLE", "supplierId",
+                    "Only ACTIVE CREW suppliers can propose or approve crew teams.");
+        }
+        Integer capCount = store.jdbc.queryForObject(
+                "SELECT count(*) FROM casms_core.supplier_capability WHERE supplier_id = ? AND capability = ?",
+                Integer.class, supplierId, teamType);
+        if (capCount == null || capCount == 0) {
+            throw error(CONFLICT, "TEAM_CAPABILITY_REQUIRED", "teamType",
+                    "Supplier lacks required crew capability " + teamType + ".");
+        }
+    }
+
     @Transactional
     Map<String, Object> teamTransition(CorePrincipal actor, UUID supplier, UUID id, Revision body, boolean approve) {
         store.lock(actor, ACTIVITY_SERVICE_MANAGER);
@@ -343,6 +519,7 @@ class CommercialCatalog {
         store.revision(row, body.revision());
         store.state(row, approve ? "PROPOSED" : "APPROVED");
         if (approve) {
+            requireCrewTeamEligibility(supplier, String.valueOf(row.get("team_type")));
             var contract = store.row(CONTRACT, (UUID) row.get("contract_id"), supplier);
             store.state(contract, "ACTIVE");
             LocalDate today = time.today();

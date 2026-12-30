@@ -89,12 +89,22 @@ class SupplierContent {
     Map<String, Object> createOffering(CorePrincipal actor, Offering body, boolean ship) {
         UUID tenant = offeringOwner(actor, ship);
         validOffering(body.kind(), body.locationType(), ship);
+        String offeringCode = resolveOrGenerateCode(body.code(), ship ? "ACT" : "OFF", cand -> {
+            Integer cnt = ship
+                    ? store.jdbc.queryForObject(
+                            "SELECT count(*) FROM casms_core.offering WHERE source_type = 'SHIP_INCLUDED' AND code = ?",
+                            Integer.class, cand)
+                    : store.jdbc.queryForObject(
+                            "SELECT count(*) FROM casms_core.offering WHERE supplier_id = ? AND code = ?",
+                            Integer.class, tenant, cand);
+            return cnt != null && cnt > 0;
+        });
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.offering(id, supplier_id, source_type, kind, code, name, description,
                     location_type, capacity, duration_minutes, requires_reservation, created_by, updated_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, tenant, ship ? "SHIP_INCLUDED" : "SUPPLIER", body.kind().name(), code(body.code()),
+                """, id, tenant, ship ? "SHIP_INCLUDED" : "SUPPLIER", body.kind().name(), offeringCode,
                 text(body.name(), 200), optional(body.description(), 10000), body.locationType().name(),
                 optionalPositive(body.capacity()), optionalPositive(body.durationMinutes()), required(body.requiresReservation()),
                 actor.id(), actor.id());
@@ -161,11 +171,17 @@ class SupplierContent {
     @Transactional
     Map<String, Object> createProduct(CorePrincipal actor, Product body) {
         UUID tenant = store.lockOwn(actor);
+        String productCode = resolveOrGenerateCode(body.code(), "PRD", cand -> {
+            Integer cnt = store.jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.product WHERE supplier_id = ? AND code = ?",
+                    Integer.class, tenant, cand);
+            return cnt != null && cnt > 0;
+        });
         UUID id = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.product(id, supplier_id, code, name, description, unit, created_by, updated_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, tenant, code(body.code()), text(body.name(), 200), optional(body.description(), 10000),
+                """, id, tenant, productCode, text(body.name(), 200), optional(body.description(), 10000),
                 text(body.unit(), 60), actor.id(), actor.id());
         return store.row(PRODUCT, id, tenant);
     }

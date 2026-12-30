@@ -925,8 +925,13 @@ class ReportingSettlementService {
                     longVal(cf, "g"), longVal(cf, "cm"), longVal(cf, "p")));
         }
 
+        List<SupplierObligationGrain> grains = usageBasis
+                ? (cruiseIds.isEmpty() ? List.of() : computeCanonicalObligationGrains(supplierId, null, null, cruiseIds))
+                : computeCanonicalObligationGrains(supplierId, fromTs, toTs, null);
+        ObligationTotals obl = aggregateObligations(grains);
+
         return new SupplierDetailedDashboard(
-                meta(basis, from, to, "COMPLETE", "DISTINCT_PASSENGER_AND_CONFIRMED_SNAPSHOT"),
+                meta(basis, from, to, "COMPLETE", "CANONICAL_GRAIN_OBLIGATION_AND_CONFIRMED_SNAPSHOT"),
                 supplierId, string(sup, "name"), string(sup, "kind"),
                 activeOfferings, activeMenus, activeProducts, activeContracts, expiringContracts,
                 upcoming, inProgress, completed,
@@ -934,8 +939,12 @@ class ReportingSettlementService {
                 validUsageEvents, totalProductQty, ratioAvg(totalProductQty, distinctServed),
                 distinctAttended, onboardAtt, onshoreAtt,
                 commGross, commCommission, commPayable, crewPayable,
-                totalPayable, paidVnd, Math.max(0L, totalPayable - paidVnd),
-                productBreakdown, cruiseBreakdown);
+                totalPayable, obl.paidVnd(), obl.totalOpenObligationVnd(),
+                productBreakdown, cruiseBreakdown,
+                obl.plannedCommittedVnd(), obl.inProgressVnd(), obl.pendingSettlementVnd(),
+                obl.finalizedApprovedVnd(), obl.outstandingFinalizedVnd(),
+                obl.totalOpenObligationVnd(), obl.adjustmentVnd(), obl.discrepancyVnd(),
+                grains);
     }
 
     // ========================================================================
@@ -1535,14 +1544,15 @@ class ReportingSettlementService {
                     ORDER BY s.created_at DESC
                     """, supplierId, fromTs, fromTs, toTs, toTs).stream().map(r -> loadSettlement(uuid(r, "id"))).toList();
         }
-        long approvedSum = settlements.stream()
-                .filter(s -> List.of("FINALIZED", "PAID").contains(s.status()))
-                .mapToLong(SupplierSettlementView::approvedAmountVnd).sum();
+        long approvedSum = d.finalizedApprovedVnd();
         return new SupplierFinancialStatement(
                 d.meta(), supplierId, d.supplierName(),
                 d.commercialGrossVnd(), d.commercialCommissionVnd(), d.commercialPayableVnd(),
                 d.crewRentalPayableVnd(), d.totalPayableVnd(), approvedSum,
-                d.settledPaidVnd(), d.outstandingPayableVnd(), settlements);
+                d.settledPaidVnd(), d.totalOpenObligationVnd(), settlements,
+                d.plannedCommittedVnd(), d.inProgressVnd(), d.pendingSettlementVnd(),
+                d.outstandingFinalizedVnd(), d.totalOpenObligationVnd(),
+                d.adjustmentVnd(), d.discrepancyVnd(), d.obligationBreakdown());
     }
 
     @Transactional(readOnly = true)
@@ -1567,60 +1577,307 @@ class ReportingSettlementService {
         var allSuppliers = store.jdbc.queryForList(supSql.toString(), supParams.toArray());
         String wantedSt = (settlementStatus == null || settlementStatus.isBlank())
                 ? null : settlementStatus.trim().toUpperCase(Locale.ROOT);
+
+        // BE-01: Single pre-aggregated canonical grain query across all suppliers (zero N+1, zero cross-grain clamping)
+        List<SupplierObligationGrain> allGrains = computeCanonicalObligationGrains(null, null, null, null);
+        Map<UUID, List<SupplierObligationGrain>> grainsBySupplier = new HashMap<>();
+        for (var g : allGrains) {
+            grainsBySupplier.computeIfAbsent(g.supplierId(), k -> new ArrayList<>()).add(g);
+        }
+        Set<UUID> suppliersWithWantedStatus = null;
+        if (wantedSt != null) {
+            suppliersWithWantedStatus = new HashSet<>();
+            for (var r : store.jdbc.queryForList(
+                    "SELECT DISTINCT supplier_id FROM casms_core.supplier_settlement WHERE status = ?", wantedSt)) {
+                suppliersWithWantedStatus.add(uuid(r, "supplier_id"));
+            }
+        }
+
         List<SupplierPayableSummaryRow> allRows = new ArrayList<>();
         long grandAccrued = 0L, grandPaid = 0L, grandOut = 0L;
+        long grandFinApproved = 0L, grandFinOut = 0L, grandPending = 0L, grandPlanned = 0L, grandInProg = 0L, grandOpen = 0L, grandDisc = 0L;
         for (var s : allSuppliers) {
             UUID sid = uuid(s, "id");
-            if (wantedSt != null && countInt(
-                    "SELECT count(*) FROM casms_core.supplier_settlement WHERE supplier_id = ? AND status = ?",
-                    sid, wantedSt) == 0) {
+            if (suppliersWithWantedStatus != null && !suppliersWithWantedStatus.contains(sid)) {
                 continue;
             }
-            long commPay = countLong("""
-                    SELECT coalesce(sum(bos.supplier_payable_total_vnd), 0)
-                    FROM casms_core.booking_offering_snapshot bos
-                    JOIN casms_core.booking b ON b.id = bos.booking_id
-                    WHERE bos.supplier_id = ? AND b.booking_status = 'CONFIRMED'
-                    """, sid);
-            long crewPay = countLong("""
-                    SELECT coalesce(sum(ct.total_cost_vnd), 0)
-                    FROM casms_core.cruise_team ct
-                    JOIN casms_core.cruise c ON c.id = ct.cruise_id
-                    WHERE ct.supplier_id = ? AND c.status IN ('APPROVED','IN_PROGRESS','COMPLETED')
-                    """, sid);
-            long accrued = commPay + crewPay;
-            long settledBase = countLong("""
-                    SELECT coalesce(sum(payable_amount_vnd), 0)
-                    FROM casms_core.supplier_settlement
-                    WHERE supplier_id = ? AND status IN ('FINALIZED','PAID')
-                    """, sid);
-            long approved = countLong("""
-                    SELECT coalesce(sum(approved_amount_vnd), 0)
-                    FROM casms_core.supplier_settlement
-                    WHERE supplier_id = ? AND status IN ('FINALIZED','PAID')
-                    """, sid);
-            long paid = countLong("""
-                    SELECT coalesce(sum(p.amount_vnd), 0)
-                    FROM casms_core.supplier_settlement_payment p
-                    JOIN casms_core.supplier_settlement st ON st.id = p.settlement_id
-                    WHERE st.supplier_id = ?
-                    """, sid);
-            long unsettledAccrued = Math.max(0L, accrued - settledBase);
-            long effectiveObligation = approved + unsettledAccrued;
-            long rawOut = effectiveObligation - paid;
-            long out = Math.max(0L, rawOut);
-            long discrepancy = rawOut < 0 ? -rawOut : 0L;
-            grandAccrued += accrued;
-            grandPaid += paid;
-            grandOut += out;
-            allRows.add(new SupplierPayableSummaryRow(sid, string(s, "name"), string(s, "kind"),
-                    accrued, approved, paid, out, unsettledAccrued, discrepancy));
+            ObligationTotals t = aggregateObligations(grainsBySupplier.getOrDefault(sid, List.of()));
+            grandAccrued += t.baseVnd();
+            grandPaid += t.paidVnd();
+            grandOut += t.totalOpenObligationVnd();
+            grandFinApproved += t.finalizedApprovedVnd();
+            grandFinOut += t.outstandingFinalizedVnd();
+            grandPending += t.pendingSettlementVnd();
+            grandPlanned += t.plannedCommittedVnd();
+            grandInProg += t.inProgressVnd();
+            grandOpen += t.totalOpenObligationVnd();
+            grandDisc += t.discrepancyVnd();
+            allRows.add(new SupplierPayableSummaryRow(
+                    sid, string(s, "name"), string(s, "kind"),
+                    t.baseVnd(), t.finalizedApprovedVnd(), t.paidVnd(),
+                    t.totalOpenObligationVnd(), t.unsettledAccruedVnd(), t.discrepancyVnd(),
+                    t.plannedCommittedVnd(), t.inProgressVnd(), t.pendingSettlementVnd(),
+                    t.outstandingFinalizedVnd(), t.totalOpenObligationVnd(), t.adjustmentVnd()));
         }
         int start = Math.min(page * size, allRows.size());
         int end = Math.min(start + size, allRows.size());
         return new SupplierPayablesPage(
-                meta("ALL_TIME", null, null, "COMPLETE", "TOTALS_INVARIANT_ACROSS_PAGINATION_WITH_ADJUSTMENTS"),
-                grandAccrued, grandPaid, grandOut, allRows.size(), page, size, allRows.subList(start, end));
+                meta("ALL_TIME", null, null, "COMPLETE", "CANONICAL_PER_GRAIN_OBLIGATIONS_NO_CROSS_GRAIN_CLAMP"),
+                grandAccrued, grandPaid, grandOut, allRows.size(), page, size, allRows.subList(start, end),
+                grandFinApproved, grandFinOut, grandPending, grandPlanned, grandInProg, grandOpen, grandDisc);
+    }
+
+    private record ObligationTotals(
+            long baseVnd, long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
+            long finalizedApprovedVnd, long paidVnd, long outstandingFinalizedVnd,
+            long totalOpenObligationVnd, long adjustmentVnd, long discrepancyVnd, long unsettledAccruedVnd) {}
+
+    private static ObligationTotals aggregateObligations(List<SupplierObligationGrain> grains) {
+        long base = 0L, planned = 0L, inProg = 0L, pending = 0L, finApp = 0L, paid = 0L, finOut = 0L, open = 0L, adj = 0L, disc = 0L;
+        for (var g : grains) {
+            base += g.baseAmountVnd();
+            planned += g.plannedCommittedVnd();
+            inProg += g.inProgressVnd();
+            pending += g.pendingSettlementVnd();
+            finApp += g.finalizedApprovedVnd();
+            paid += g.paidVnd();
+            finOut += g.outstandingFinalizedVnd();
+            open += g.totalOpenObligationVnd();
+            adj += g.adjustmentVnd();
+            disc += g.discrepancyVnd();
+        }
+        long unsettledAccrued = planned + inProg + pending;
+        return new ObligationTotals(base, planned, inProg, pending, finApp, paid, finOut, open, adj, disc, unsettledAccrued);
+    }
+
+    private List<SupplierObligationGrain> computeCanonicalObligationGrains(
+            UUID supplierId, Timestamp fromTs, Timestamp toTs, List<UUID> cruiseIds) {
+        StringBuilder cruiseFilter = new StringBuilder();
+        List<Object> params = new ArrayList<>();
+        if (supplierId != null) {
+            params.add(supplierId);
+        }
+        String supWhereBos = supplierId != null ? "AND bos.supplier_id = ? " : "";
+        String supWhereCt = supplierId != null ? "AND ct.supplier_id = ? " : "";
+        String supWhereSs = supplierId != null ? "AND ss.supplier_id = ? " : "";
+
+        // Build unified positional parameters for CTEs: comm_base, crew_base, settlements
+        List<Object> sqlParams = new ArrayList<>();
+        String cruiseClause;
+        if (cruiseIds != null) {
+            if (cruiseIds.isEmpty()) return List.of();
+            String inC = String.join(", ", Collections.nCopies(cruiseIds.size(), "?"));
+            cruiseClause = "AND c.id IN (" + inC + ") ";
+        } else {
+            cruiseClause = "AND (CAST(? AS timestamptz) IS NULL OR c.departure_at >= CAST(? AS timestamptz)) "
+                    + "AND (CAST(? AS timestamptz) IS NULL OR c.departure_at < CAST(? AS timestamptz)) ";
+        }
+
+        Runnable appendFilterParams = () -> {
+            if (supplierId != null) sqlParams.add(supplierId);
+            if (cruiseIds != null) {
+                sqlParams.addAll(cruiseIds);
+            } else {
+                sqlParams.add(fromTs); sqlParams.add(fromTs); sqlParams.add(toTs); sqlParams.add(toTs);
+            }
+        };
+        appendFilterParams.run(); // comm_base
+        appendFilterParams.run(); // crew_base
+        appendFilterParams.run(); // settlements
+
+        String sql = """
+                WITH comm_base AS (
+                    SELECT bos.supplier_id, b.cruise_id, 'COMMERCIAL_OFFERING'::text AS settlement_type,
+                           coalesce(sum(bos.supplier_payable_total_vnd), 0)::bigint AS base_vnd
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    JOIN casms_core.cruise c ON c.id = b.cruise_id
+                    WHERE b.booking_status = 'CONFIRMED' AND bos.supplier_id IS NOT NULL
+                      AND c.status IN ('APPROVED','IN_PROGRESS','COMPLETED')
+                """ + supWhereBos + cruiseClause + """
+                    GROUP BY bos.supplier_id, b.cruise_id
+                ),
+                crew_base AS (
+                    SELECT ct.supplier_id, ct.cruise_id, 'CREW_RENTAL'::text AS settlement_type,
+                           coalesce(sum(ct.total_cost_vnd), 0)::bigint AS base_vnd
+                    FROM casms_core.cruise_team ct
+                    JOIN casms_core.cruise c ON c.id = ct.cruise_id
+                    WHERE c.status IN ('APPROVED','IN_PROGRESS','COMPLETED')
+                """ + supWhereCt + cruiseClause + """
+                    GROUP BY ct.supplier_id, ct.cruise_id
+                ),
+                base_grains AS (
+                    SELECT supplier_id, cruise_id, settlement_type, base_vnd FROM comm_base
+                    UNION ALL
+                    SELECT supplier_id, cruise_id, settlement_type, base_vnd FROM crew_base
+                ),
+                pay_agg AS (
+                    SELECT settlement_id, coalesce(sum(amount_vnd), 0)::bigint AS paid_vnd
+                    FROM casms_core.supplier_settlement_payment
+                    GROUP BY settlement_id
+                ),
+                ss_grains AS (
+                    SELECT ss.id AS settlement_id, ss.settlement_code, ss.supplier_id, ss.cruise_id,
+                           ss.settlement_type::text AS settlement_type, ss.status AS settlement_status,
+                           ss.payable_amount_vnd::bigint AS payable_amount_vnd,
+                           ss.adjustment_amount_vnd::bigint AS adjustment_amount_vnd,
+                           ss.approved_amount_vnd::bigint AS approved_amount_vnd,
+                           coalesce(pa.paid_vnd, 0)::bigint AS paid_vnd
+                    FROM casms_core.supplier_settlement ss
+                    JOIN casms_core.cruise c ON c.id = ss.cruise_id
+                    LEFT JOIN pay_agg pa ON pa.settlement_id = ss.id
+                    WHERE true
+                """ + supWhereSs + cruiseClause + """
+                ),
+                sync_block AS (
+                    SELECT css.cruise_id, css.sync_status, css.source_inventory_status
+                    FROM casms_core.cruise_sync_state css
+                ),
+                review_block AS (
+                    SELECT cruise_id, count(*)::int AS open_reviews
+                    FROM casms_core.offline_event_inbox
+                    WHERE status = 'NEEDS_REVIEW'
+                    GROUP BY cruise_id
+                ),
+                recon_block AS (
+                    SELECT b.cruise_id, count(*)::int AS open_recons
+                    FROM casms_core.payment_reconciliation pr
+                    JOIN casms_core.booking b ON b.id = pr.booking_id
+                    WHERE pr.status IN ('OPEN', 'REFUND_PENDING')
+                    GROUP BY b.cruise_id
+                ),
+                cost_block AS (
+                    SELECT cruise_id,
+                           count(*) FILTER (WHERE verification_status <> 'VERIFIED' OR actual_vnd IS NULL)::int AS unverified_costs,
+                           count(*)::int AS total_costs
+                    FROM casms_core.cruise_cost
+                    GROUP BY cruise_id
+                )
+                SELECT coalesce(b.supplier_id, s.supplier_id) AS supplier_id,
+                       coalesce(b.cruise_id, s.cruise_id) AS cruise_id,
+                       c.code AS cruise_code,
+                       c.status AS cruise_status,
+                       coalesce(b.settlement_type, s.settlement_type) AS settlement_type,
+                       coalesce(b.base_vnd, 0)::bigint AS base_vnd,
+                       s.settlement_id, s.settlement_code, s.settlement_status,
+                       coalesce(s.adjustment_amount_vnd, 0)::bigint AS adjustment_vnd,
+                       coalesce(s.approved_amount_vnd, 0)::bigint AS approved_vnd,
+                       coalesce(s.paid_vnd, 0)::bigint AS paid_vnd,
+                       sb.sync_status, sb.source_inventory_status,
+                       coalesce(rb.open_reviews, 0) AS open_reviews,
+                       coalesce(rcb.open_recons, 0) AS open_recons,
+                       coalesce(cb.unverified_costs, 0) AS unverified_costs,
+                       coalesce(cb.total_costs, 0) AS total_costs
+                FROM base_grains b
+                FULL OUTER JOIN ss_grains s
+                  ON b.supplier_id = s.supplier_id
+                 AND b.cruise_id = s.cruise_id
+                 AND b.settlement_type = s.settlement_type
+                JOIN casms_core.cruise c ON c.id = coalesce(b.cruise_id, s.cruise_id)
+                LEFT JOIN sync_block sb ON sb.cruise_id = c.id
+                LEFT JOIN review_block rb ON rb.cruise_id = c.id
+                LEFT JOIN recon_block rcb ON rcb.cruise_id = c.id
+                LEFT JOIN cost_block cb ON cb.cruise_id = c.id
+                ORDER BY c.departure_at DESC, c.code, coalesce(b.settlement_type, s.settlement_type)
+                """;
+
+        var rows = store.jdbc.queryForList(sql, sqlParams.toArray());
+        List<SupplierObligationGrain> out = new ArrayList<>(rows.size());
+        for (var r : rows) {
+            UUID sid = uuid(r, "supplier_id");
+            UUID cid = uuid(r, "cruise_id");
+            String cCode = string(r, "cruise_code");
+            String cStatus = string(r, "cruise_status");
+            String sType = string(r, "settlement_type");
+            long baseVnd = longVal(r, "base_vnd");
+            UUID settlementId = uuid(r, "settlement_id");
+            String sCode = string(r, "settlement_code");
+            String sStatus = string(r, "settlement_status");
+            long adjVnd = longVal(r, "adjustment_vnd");
+            long approvedVnd = longVal(r, "approved_vnd");
+            long paidVnd = longVal(r, "paid_vnd");
+
+            long planned = 0L, inProg = 0L, pending = 0L, finApp = 0L, finOut = 0L, disc = 0L;
+            String obligationStatus;
+            String progress;
+            boolean canPay = false;
+            String blocker = null;
+
+            if ("FINALIZED".equals(sStatus) || "PAID".equals(sStatus)) {
+                finApp = approvedVnd;
+                finOut = Math.max(0L, approvedVnd - paidVnd);
+                disc = paidVnd > approvedVnd ? (paidVnd - approvedVnd) : 0L;
+                if (approvedVnd == 0L) {
+                    obligationStatus = "ZERO_OBLIGATION";
+                    progress = "PAID";
+                    canPay = false;
+                } else if (paidVnd <= 0L) {
+                    obligationStatus = "FINALIZED_UNPAID";
+                    progress = "UNPAID";
+                    canPay = "FINALIZED".equals(sStatus) && finOut > 0L;
+                } else if (paidVnd < approvedVnd) {
+                    obligationStatus = "FINALIZED_PARTIALLY_PAID";
+                    progress = "PARTIALLY_PAID";
+                    canPay = "FINALIZED".equals(sStatus) && finOut > 0L;
+                } else {
+                    obligationStatus = "FINALIZED_PAID";
+                    progress = "PAID";
+                    canPay = false;
+                }
+            } else if ("DRAFT".equals(sStatus) || "READY_FOR_REVIEW".equals(sStatus)) {
+                pending = Math.max(0L, approvedVnd);
+                obligationStatus = "READY_FOR_REVIEW".equals(sStatus)
+                        ? "SETTLEMENT_READY_FOR_REVIEW" : "SETTLEMENT_DRAFT";
+                progress = "NOT_PAYABLE";
+                canPay = false;
+            } else if (baseVnd == 0L) {
+                obligationStatus = "NO_OBLIGATION";
+                progress = "NOT_APPLICABLE";
+            } else if ("APPROVED".equals(cStatus)) {
+                planned = baseVnd;
+                obligationStatus = "PLANNED_COMMITMENT";
+                progress = "NOT_PAYABLE";
+            } else if ("IN_PROGRESS".equals(cStatus)) {
+                inProg = baseVnd;
+                obligationStatus = "IN_PROGRESS_COMMITMENT";
+                progress = "NOT_PAYABLE";
+            } else if ("COMPLETED".equals(cStatus)) {
+                pending = baseVnd;
+                progress = "NOT_PAYABLE";
+                String syncSt = string(r, "sync_status");
+                String invSt = string(r, "source_inventory_status");
+                int openRev = intVal(r, "open_reviews");
+                int openRec = intVal(r, "open_recons");
+                int unvCosts = intVal(r, "unverified_costs");
+                int totCosts = intVal(r, "total_costs");
+                if (syncSt == null || (!"LEGACY_PRE_V36".equals(invSt) && !"CLOSED".equals(syncSt))) {
+                    obligationStatus = "AWAITING_SYNC";
+                    blocker = syncSt == null ? "MISSING_SYNC_STATE" : "VOYAGE_SYNC_NOT_CLOSED:" + syncSt;
+                } else if (openRev > 0) {
+                    obligationStatus = "REVIEW_BLOCKED";
+                    blocker = "OPEN_OFFLINE_REVIEWS:" + openRev;
+                } else if (openRec > 0) {
+                    obligationStatus = "REVIEW_BLOCKED";
+                    blocker = "OPEN_PAYMENT_RECONCILIATIONS:" + openRec;
+                } else if (totCosts == 0 || unvCosts > 0) {
+                    obligationStatus = "REVIEW_BLOCKED";
+                    blocker = "UNVERIFIED_COSTS:" + unvCosts;
+                } else {
+                    obligationStatus = "ELIGIBLE_UNSETTLED";
+                }
+            } else {
+                obligationStatus = "CANCELLED_NO_NEW_OBLIGATION";
+                progress = "NOT_APPLICABLE";
+            }
+
+            long totalOpen = planned + inProg + pending + finOut;
+            out.add(new SupplierObligationGrain(
+                    sid, cid, cCode, cStatus, sType,
+                    settlementId, sCode, sStatus, obligationStatus, progress,
+                    canPay, blocker, baseVnd, adjVnd, finApp,
+                    planned, inProg, pending, paidVnd, finOut, totalOpen, disc));
+        }
+        return out;
     }
 
     // ========================================================================
@@ -2323,15 +2580,41 @@ class ReportingSettlementService {
         long approved = longVal(s, "approved_amount_vnd");
         long paid = payments.stream().mapToLong(SettlementPaymentView::amountVnd).sum();
         long out = Math.max(0L, approved - paid);
-        String progress = paid == 0 ? "UNPAID" : (paid >= approved ? "PAID" : "PARTIALLY_PAID");
+        String st = string(s, "status");
+        String progress;
+        String oblStatus;
+        boolean canPay;
+        if ("FINALIZED".equals(st) || "PAID".equals(st)) {
+            if (approved == 0L) {
+                progress = "PAID";
+                oblStatus = "ZERO_OBLIGATION";
+                canPay = false;
+            } else if (paid <= 0L) {
+                progress = "UNPAID";
+                oblStatus = "FINALIZED_UNPAID";
+                canPay = "FINALIZED".equals(st) && out > 0L;
+            } else if (paid < approved) {
+                progress = "PARTIALLY_PAID";
+                oblStatus = "FINALIZED_PARTIALLY_PAID";
+                canPay = "FINALIZED".equals(st) && out > 0L;
+            } else {
+                progress = "PAID";
+                oblStatus = "FINALIZED_PAID";
+                canPay = false;
+            }
+        } else {
+            progress = "NOT_PAYABLE";
+            oblStatus = "READY_FOR_REVIEW".equals(st) ? "SETTLEMENT_READY_FOR_REVIEW" : "SETTLEMENT_DRAFT";
+            canPay = false;
+        }
         return new SupplierSettlementView(
                 id, string(s, "settlement_code"), uuid(s, "cruise_id"), uuid(s, "supplier_id"),
-                string(s, "settlement_type"), string(s, "status"), progress,
+                string(s, "settlement_type"), st, progress,
                 longVal(s, "gross_amount_vnd"), longVal(s, "commission_amount_vnd"),
                 longVal(s, "payable_amount_vnd"), longVal(s, "adjustment_amount_vnd"), approved,
                 paid, out, longVal(s, "revision"), uuid(s, "created_by"), instant(s, "created_at"),
                 uuid(s, "finalized_by"), instant(s, "finalized_at"), lines, payments,
-                string(s, "supplier_name"), string(s, "cruise_code"));
+                string(s, "supplier_name"), string(s, "cruise_code"), oblStatus, canPay);
     }
 
     private void recordCostHistory(UUID costId, UUID cruiseId, String action, Long prevActual, Long newActual,

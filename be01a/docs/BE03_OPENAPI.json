@@ -14636,11 +14636,27 @@
                 "maxItems": 2,
                 "items": {
                   "type": "object",
-                  "required": ["teamRole", "teamId", "contractId"],
+                  "required": [
+                    "teamRole",
+                    "teamId",
+                    "contractId"
+                  ],
                   "properties": {
-                    "teamRole": { "type": "string", "enum": ["SHIP_CREW", "HOUSEKEEPING_CREW"] },
-                    "teamId": { "type": "string", "format": "uuid" },
-                    "contractId": { "type": "string", "format": "uuid" }
+                    "teamRole": {
+                      "type": "string",
+                      "enum": [
+                        "SHIP_CREW",
+                        "HOUSEKEEPING_CREW"
+                      ]
+                    },
+                    "teamId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "contractId": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
                   }
                 }
               }
@@ -15580,6 +15596,76 @@
           },
           "403": {
             "description": "Forbidden (FINANCE_OFFICER required)"
+          }
+        }
+      }
+    },
+    "/api/supplier/me/contracts/{contractId}/rates/{rateId}": {
+      "patch": {
+        "operationId": "editMyRate",
+        "summary": "Directly edit an unreferenced DIRECT rate in-place or create a bounded future successor for a referenced/legacy rate",
+        "x-roles": [
+          "SUPPLIER"
+        ],
+        "x-object-scope": "Current DB supplier binding",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rate updated in-place or bounded future successor created"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or stale session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Scoped resource unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision conflict, date overlap, or referenced rate edit conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

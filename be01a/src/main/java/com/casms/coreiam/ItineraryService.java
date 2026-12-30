@@ -583,6 +583,12 @@ class ItineraryService {
                 FROM casms_core.cruise c
                 """ + where + " ORDER BY c.departure_at ASC, c.id ASC LIMIT ? OFFSET ?", pageParams.toArray());
 
+        boolean supActive = countInt(
+                "SELECT count(*) FROM casms_core.supplier WHERE id = ? AND status = 'ACTIVE'", supId) > 0;
+        boolean hasShoreCap = countInt(
+                "SELECT count(*) FROM casms_core.supplier_capability WHERE supplier_id = ? AND capability = 'SHORE_ACTIVITY'",
+                supId) > 0;
+
         List<SupplierScopedCruiseDiscoveryItem> items = new ArrayList<>();
         for (var c : cruises) {
             UUID cid = uuid(c, "id");
@@ -628,18 +634,97 @@ class ItineraryService {
                     """, cid, supId).stream().map(this::toShoreConfirmation).toList();
 
             List<String> actions = new ArrayList<>();
-            if ("DRAFT".equals(cStatus) && !ownOfferings.isEmpty()) {
-                actions.add("CAN_CONFIRM");
-            }
-            if ("DRAFT".equals(cStatus) && confs.stream().anyMatch(x -> "CONFIRMED".equals(x.status()))) {
-                actions.add("CAN_REVOKE");
+            List<String> blockers = new ArrayList<>();
+            if ("DRAFT".equals(cStatus)) {
+                if (!supActive) {
+                    blockers.add("SUPPLIER_NOT_ACTIVE");
+                } else if (!hasShoreCap) {
+                    blockers.add("SHORE_ACTIVITY_CAPABILITY_REQUIRED");
+                } else if (!ownOfferings.isEmpty()) {
+                    boolean hasEligibleStop = false;
+                    boolean hasCoveringRate = false;
+                    for (var stop : stops) {
+                        if (!stop.shoreAccessApplicable()
+                                || stop.earliestDisembarkAt() == null
+                                || stop.allAboardDeadlineAt() == null) {
+                            continue;
+                        }
+                        var matchingOfferings = ownOfferings.stream()
+                                .filter(o -> stop.portId().equals(o.portId())).toList();
+                        if (matchingOfferings.isEmpty()) {
+                            continue;
+                        }
+                        hasEligibleStop = true;
+                        LocalDate startDate = stop.earliestDisembarkAt().atZone(VN_ZONE).toLocalDate();
+                        // End-exclusive midnight handling (if allAboardDeadlineAt is 00:00 VN, inclusive date is previous day)
+                        var endZdt = stop.allAboardDeadlineAt().atZone(VN_ZONE);
+                        LocalDate endDate = (endZdt.toLocalTime().equals(java.time.LocalTime.MIDNIGHT)
+                                && endZdt.toLocalDate().isAfter(startDate))
+                                ? endZdt.toLocalDate().minusDays(1)
+                                : endZdt.toLocalDate();
+                        for (var off : matchingOfferings) {
+                            int cov = countInt("""
+                                    SELECT count(*) FROM casms_core.contract_offering co
+                                    JOIN casms_core.supplier_contract sc ON sc.id = co.contract_id
+                                    WHERE co.offering_id = ? AND co.supplier_id = ?
+                                      AND co.status = 'APPROVED' AND sc.status = 'ACTIVE'
+                                      AND sc.valid_from <= ? AND sc.valid_to >= ?
+                                      AND co.effective_from <= ? AND co.effective_to >= ?
+                                    """, off.offeringId(), supId, startDate, endDate, startDate, endDate);
+                            if (cov > 0) {
+                                hasCoveringRate = true;
+                                break;
+                            }
+                        }
+                        if (hasCoveringRate) break;
+                    }
+                    if (!hasEligibleStop) {
+                        blockers.add("NO_ELIGIBLE_SHORE_STOP");
+                    } else if (!hasCoveringRate) {
+                        blockers.add("NO_COVERING_APPROVED_RATE");
+                    } else {
+                        actions.add("CAN_CONFIRM");
+                    }
+                }
+                var activeConfs = confs.stream().filter(x -> "CONFIRMED".equals(x.status())).toList();
+                if (!activeConfs.isEmpty()) {
+                    boolean anyRevocable = false;
+                    for (var conf : activeConfs) {
+                        int dependentWindows = countInt("""
+                                SELECT count(*) FROM casms_core.offering_window ow
+                                JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                                WHERE ow.cruise_id = ? AND ow.cruise_port_id = ? AND co.offering_id = ?
+                                  AND NOT EXISTS (
+                                    SELECT 1 FROM casms_core.shore_trip_confirmation alt
+                                    WHERE alt.cruise_id = ow.cruise_id AND alt.cruise_port_id = ow.cruise_port_id
+                                      AND alt.offering_id = co.offering_id AND alt.status = 'CONFIRMED'
+                                      AND alt.id <> ?
+                                      AND alt.confirmed_starts_at <= ow.starts_at AND alt.confirmed_ends_at >= ow.ends_at
+                                  )
+                                """, cid, conf.cruisePortId(), conf.offeringId(), conf.id());
+                        if (dependentWindows == 0) {
+                            anyRevocable = true;
+                            break;
+                        }
+                    }
+                    if (anyRevocable) {
+                        actions.add("CAN_REVOKE");
+                    } else {
+                        blockers.add("REVOKE_BLOCKED_BY_OFFERING_WINDOW");
+                    }
+                }
             }
             items.add(new SupplierScopedCruiseDiscoveryItem(
                     cid, string(c, "code"), string(c, "title"), cStatus,
                     instant(c, "departure_at"), instant(c, "return_at"),
-                    stops, ownOfferings, confs, List.copyOf(actions)));
+                    stops, ownOfferings, confs, List.copyOf(actions), List.copyOf(blockers)));
         }
         return new SupplierScopedCruiseDiscoveryPage(List.copyOf(items), total, safePage, safeSize);
+    }
+
+    private int countInt(String sql, Object... args) {
+        Integer n = store.jdbc.queryForObject(sql, Integer.class, args);
+        return n == null ? 0 : n;
     }
 
     /**

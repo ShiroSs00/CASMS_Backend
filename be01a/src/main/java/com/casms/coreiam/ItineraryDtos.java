@@ -583,8 +583,18 @@ final class ItineraryDtos {
             List<SupplierScopedStopView> stops,
             List<SupplierScopedOfferingRef> ownOfferings,
             List<ShoreTripConfirmationView> existingConfirmations,
-            List<String> allowedActions
-    ) {}
+            List<String> allowedActions,
+            List<String> actionBlockers
+    ) {
+        SupplierScopedCruiseDiscoveryItem(
+                UUID cruiseId, String cruiseCode, String cruiseTitle, String cruiseStatus,
+                Instant departureAt, Instant returnAt,
+                List<SupplierScopedStopView> stops, List<SupplierScopedOfferingRef> ownOfferings,
+                List<ShoreTripConfirmationView> existingConfirmations, List<String> allowedActions) {
+            this(cruiseId, cruiseCode, cruiseTitle, cruiseStatus, departureAt, returnAt,
+                    stops, ownOfferings, existingConfirmations, allowedActions, List.of());
+        }
+    }
 
     record SupplierScopedCruiseDiscoveryPage(
             List<SupplierScopedCruiseDiscoveryItem> items,

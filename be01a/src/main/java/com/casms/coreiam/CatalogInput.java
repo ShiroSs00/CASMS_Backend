@@ -1,10 +1,12 @@
 package com.casms.coreiam;
 
 import java.math.BigDecimal;
+import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Predicate;
 import static com.casms.coreiam.CatalogStore.error;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 
@@ -28,6 +30,8 @@ final class CatalogInput {
                         String documentRef, String terms, Long revision) {}
     record Rate(UUID offeringId, BigDecimal priceVnd, BigDecimal commissionRate,
                 LocalDate effectiveFrom, LocalDate effectiveTo) {}
+    record RateEdit(BigDecimal priceVnd, BigDecimal commissionRate,
+                    LocalDate effectiveFrom, LocalDate effectiveTo, Long revision) {}
     record Offering(String code, String name, String description, OfferingKind kind,
                     Location locationType, Integer capacity, Integer durationMinutes, Boolean requiresReservation) {}
     record OfferingEdit(String name, String description, OfferingKind kind,
@@ -60,12 +64,35 @@ final class CatalogInput {
         return value == null || value.isBlank() ? null : text(value, max);
     }
 
+    private static final SecureRandom CODE_RNG = new SecureRandom();
+    private static final char[] CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
+
     static String code(String input) {
         String code = text(input, 60).toUpperCase(Locale.ROOT);
         if (!code.matches("[A-Z0-9][A-Z0-9_.-]{0,59}")) {
             throw error(BAD_REQUEST);
         }
         return code;
+    }
+
+    static String resolveOrGenerateCode(String input, String prefix, Predicate<String> existsCheck) {
+        if (input != null && !input.isBlank()) {
+            return code(input);
+        }
+        String cleanPrefix = prefix.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+        for (int attempt = 0; attempt < 8; attempt++) {
+            StringBuilder sb = new StringBuilder(cleanPrefix.length() + 11);
+            sb.append(cleanPrefix).append('-');
+            for (int i = 0; i < 10; i++) {
+                sb.append(CODE_ALPHABET[CODE_RNG.nextInt(CODE_ALPHABET.length)]);
+            }
+            String candidate = sb.toString();
+            if (!existsCheck.test(candidate)) {
+                return candidate;
+            }
+        }
+        throw error(org.springframework.http.HttpStatus.CONFLICT, "CODE_GENERATION_COLLISION", "code",
+                "Could not allocate a unique business code; retry the request.");
     }
 
     static BigDecimal amount(BigDecimal value) {

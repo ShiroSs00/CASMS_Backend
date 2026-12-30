@@ -16,6 +16,7 @@
 | GET | /api/supplier/me/contracts | CatalogApi.myContracts | SUPPLIER | [get-api-supplier-me-contracts.md](get-api-supplier-me-contracts.md) |
 | GET | /api/supplier/me/contracts/{contractId}/rates | CatalogApi.myRates | SUPPLIER | [get-api-supplier-me-contracts-contractid-rates.md](get-api-supplier-me-contracts-contractid-rates.md) |
 | POST | /api/supplier/me/contracts/{contractId}/rates | CatalogApi.proposeRate | SUPPLIER | [post-api-supplier-me-contracts-contractid-rates.md](post-api-supplier-me-contracts-contractid-rates.md) |
+| PATCH | /api/supplier/me/contracts/{contractId}/rates/{rateId} | CatalogApi.editMyRate | SUPPLIER | [patch-api-supplier-me-contracts-contractid-rates-rateid.md](patch-api-supplier-me-contracts-contractid-rates-rateid.md) |
 | GET | /api/supplier/me/menus | CatalogApi.myMenus | SUPPLIER | [get-api-supplier-me-menus.md](get-api-supplier-me-menus.md) |
 | POST | /api/supplier/me/menus | CatalogApi.createMenu | SUPPLIER | [post-api-supplier-me-menus.md](post-api-supplier-me-menus.md) |
 | GET | /api/supplier/me/menus/{id} | CatalogApi.myMenu | SUPPLIER | [get-api-supplier-me-menus-id.md](get-api-supplier-me-menus-id.md) |

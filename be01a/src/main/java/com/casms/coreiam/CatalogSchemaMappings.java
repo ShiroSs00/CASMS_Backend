@@ -128,6 +128,14 @@ class ContractOfferingMapping {
     private UUID approvedBy;
     @Column(name = "approved_at")
     private OffsetDateTime approvedAt;
+    @Column(name = "activation_mode", nullable = false, length = 24)
+    private String activationMode;
+    @Column(name = "direct_activated_by")
+    private UUID directActivatedBy;
+    @Column(name = "direct_activated_at")
+    private OffsetDateTime directActivatedAt;
+    @Column(name = "predecessor_rate_id")
+    private UUID predecessorRateId;
     @Column(name = "updated_by", nullable = false)
     private UUID updatedBy;
     @Column(name = "updated_at", nullable = false)

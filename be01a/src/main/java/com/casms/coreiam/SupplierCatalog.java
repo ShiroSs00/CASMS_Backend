@@ -1,6 +1,7 @@
 package com.casms.coreiam;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -75,16 +76,29 @@ class SupplierCatalog {
         }
         if (actor.role() == OPERATIONS_MANAGER || actor.role() == CRUISE_MANAGER || actor.role() == FINANCE_OFFICER) {
             var basic = store.one("SELECT " + BASIC + " FROM casms_core.supplier WHERE id = ?", supplier);
-            basic.put("capabilities", store.jdbc.queryForList(
+            var caps = store.jdbc.queryForList(
                     "SELECT capability FROM casms_core.supplier_capability WHERE supplier_id = ? ORDER BY capability",
-                    String.class, supplier));
+                    String.class, supplier);
+            basic.put("capabilities", caps);
+            attachTeamPermissions(basic, caps);
             return basic;
         }
         var result = profile(supplier);
-        result.put("capabilities", store.jdbc.queryForList(
+        var caps = store.jdbc.queryForList(
                 "SELECT capability FROM casms_core.supplier_capability WHERE supplier_id = ? ORDER BY capability",
-                String.class, supplier));
+                String.class, supplier);
+        result.put("capabilities", caps);
+        attachTeamPermissions(result, caps);
         return result;
+    }
+
+    private static void attachTeamPermissions(Map<String, Object> target, List<String> caps) {
+        boolean activeCrew = "ACTIVE".equals(target.get("status")) && "CREW".equals(target.get("kind"));
+        List<String> allowed = activeCrew
+                ? caps.stream().filter(c -> "SHIP_CREW".equals(c) || "HOUSEKEEPING_CREW".equals(c)).toList()
+                : List.of();
+        target.put("allowed_team_types", allowed);
+        target.put("can_create_team", !allowed.isEmpty());
     }
 
     @Transactional
