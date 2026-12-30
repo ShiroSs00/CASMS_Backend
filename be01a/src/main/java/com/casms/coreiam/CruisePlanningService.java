@@ -2917,7 +2917,7 @@ class CruisePlanningService {
                     if (wi.severity() == ItineraryFeasibilityEngine.IssueSeverity.BLOCKER) {
                         actBlockers++;
                         issues.add(wi);
-                        blockers.add(new ReadinessBlocker(uuid(w, "id"), wi.code(), wi.suggestion()));
+                        blockers.add(new ReadinessBlocker(wi.entityId() != null ? wi.entityId() : uuid(w, "id"), wi.code(), wi.suggestion()));
                     }
                 }
             }

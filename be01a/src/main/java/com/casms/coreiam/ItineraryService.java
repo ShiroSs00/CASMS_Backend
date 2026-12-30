@@ -961,6 +961,8 @@ class ItineraryService {
             UUID stopId = UUID.randomUUID();
             var portRow = store.one("SELECT shore_access_confirmed FROM casms_core.port WHERE id = ?", sp.portId());
             boolean shoreAccess = Boolean.TRUE.equals(portRow.get("shore_access_confirmed"));
+            Instant effDisembark = shoreAccess ? sp.earliestDisembarkAt() : null;
+            Instant effAllAboard = shoreAccess ? sp.allAboardDeadlineAt() : null;
             store.jdbc.update("""
                     INSERT INTO casms_core.cruise_port(
                         id, cruise_id, seq, port_id, country_code, arrival_at, departure_at,
@@ -969,8 +971,8 @@ class ItineraryService {
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, stopId, cruiseId, sp.seq(), sp.portId(), sp.countryCode(),
                     Timestamp.from(sp.plannedArrivalAt()), Timestamp.from(sp.plannedDepartureAt()),
-                    sp.earliestDisembarkAt() == null ? null : Timestamp.from(sp.earliestDisembarkAt()),
-                    sp.allAboardDeadlineAt() == null ? null : Timestamp.from(sp.allAboardDeadlineAt()),
+                    effDisembark == null ? null : Timestamp.from(effDisembark),
+                    effAllAboard == null ? null : Timestamp.from(effAllAboard),
                     shoreAccess, sp.shipPortFeeVnd());
             stopIdBySeq.put(sp.seq(), stopId);
             totalPortFee += sp.shipPortFeeVnd();
