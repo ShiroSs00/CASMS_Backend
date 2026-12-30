@@ -217,6 +217,15 @@ JSON
         exit 1
       fi
       read_env_db > "${STATE_DIR}/active_container_db"
+      # Record any leaked env vars across all 4 protected prefixes (COREIAM_, SPRING_, CASMS_WEATHER_, POSTGRES_)
+      : > "${STATE_DIR}/leaked_compose_env"
+      while IFS= read -r _lv; do
+        case "$_lv" in
+          COREIAM_*|SPRING_*|CASMS_WEATHER_*|POSTGRES_*)
+            printf '%s\n' "$_lv" >> "${STATE_DIR}/leaked_compose_env"
+            ;;
+        esac
+      done < <(compgen -e)
       # Simulate real Docker Compose precedence: exported shell env overrides --env-file!
       if [ "${COREIAM_SEPAY_ENABLED+set}" = "set" ]; then
         printf '%s\n' "${COREIAM_SEPAY_ENABLED}" > "${STATE_DIR}/active_container_sepay"
@@ -1161,21 +1170,42 @@ else
   echo "[FAIL] T50: Static contract or DB gate bypass check failed"
 fi
 
-# T51: Stale exported shell COREIAM_SEPAY_ENABLED must NOT override --env-file on forward OR rollback compose up
+# T51: Stale exported shell env across ALL 4 groups (COREIAM_, SPRING_, CASMS_WEATHER_, POSTGRES_) must NOT override --env-file on forward OR rollback compose up
 T51_DIR="${TMP_ROOT}/T51"; setup_sandbox "$T51_DIR"
 seed_sepay_env "${T51_DIR}/app/.env" "${ACTIVE_V48_DB}"
 printf '%s\n' "${ACTIVE_V48_DB}" > "${T51_DIR}/active_container_db"
 seed_backup_proof "${T51_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
 T51_RC=0
-COREIAM_SEPAY_ENABLED=false MOCK_SEPAY_PUBLIC_TX_READY=1 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+COREIAM_SEPAY_ENABLED=false \
+SPRING_PROFILES_ACTIVE=stale_override \
+CASMS_WEATHER_MONITOR_ENABLED=true \
+POSTGRES_SUPERUSER_PASSWORD=stale_override \
+MOCK_SEPAY_PUBLIC_TX_READY=1 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
   run_enable_sepay "$T51_DIR" "${LOG_DIR}/T51.log" || T51_RC=$?
-if [ "$T51_RC" -eq 0 ] && [ "$(cat "${T51_DIR}/active_container_sepay")" = "true" ]; then
+T51_RB_DIR="${TMP_ROOT}/T51_rb"; setup_sandbox "$T51_RB_DIR"
+seed_sepay_env "${T51_RB_DIR}/app/.env" "${ACTIVE_V48_DB}"
+printf '%s\n' "${ACTIVE_V48_DB}" > "${T51_RB_DIR}/active_container_db"
+seed_backup_proof "${T51_RB_DIR}/pre-cutover" "${ACTIVE_V48_DB}"
+T51_RB_RC=0
+COREIAM_SEPAY_ENABLED=true \
+SPRING_PROFILES_ACTIVE=stale_override \
+CASMS_WEATHER_MONITOR_ENABLED=true \
+POSTGRES_SUPERUSER_PASSWORD=stale_override \
+MOCK_SEPAY_PUBLIC_TX_READY=0 CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_SEPAY CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
+  run_enable_sepay "$T51_RB_DIR" "${LOG_DIR}/T51_rb.log" || T51_RB_RC=$?
+if [ "$T51_RC" -eq 0 ] && \
+   [ "$(cat "${T51_DIR}/active_container_sepay")" = "true" ] && \
+   [ ! -s "${T51_DIR}/leaked_compose_env" ] && \
+   [ "$T51_RB_RC" -ne 0 ] && \
+   [ "$(cat "${T51_RB_DIR}/active_container_sepay")" = "false" ] && \
+   [ ! -s "${T51_RB_DIR}/leaked_compose_env" ]; then
   PASS_CNT=$((PASS_CNT + 1))
-  echo "[PASS] T51: Stale exported shell COREIAM_SEPAY_ENABLED=false did NOT override .env during docker compose up"
+  echo "[PASS] T51: All 4 exported env groups (COREIAM_, SPRING_, CASMS_WEATHER_, POSTGRES_) sanitized on BOTH forward and rollback compose up"
 else
   FAIL_CNT=$((FAIL_CNT + 1))
-  echo "[FAIL] T51: Shell env override leaked into docker compose up (rc=${T51_RC}, active_sepay=$(cat "${T51_DIR}/active_container_sepay"))"
-  tail -n 20 "${LOG_DIR}/T51.log" | sed 's/^/       /'
+  echo "[FAIL] T51: Shell env override leaked (fwd_rc=${T51_RC}, fwd_leaked=$(tr '\n' ',' < "${T51_DIR}/leaked_compose_env" 2>/dev/null), rb_rc=${T51_RB_RC}, rb_leaked=$(tr '\n' ',' < "${T51_RB_DIR}/leaked_compose_env" 2>/dev/null))"
+  tail -n 15 "${LOG_DIR}/T51.log" | sed 's/^/       /'
+  tail -n 15 "${LOG_DIR}/T51_rb.log" | sed 's/^/       /'
 fi
 
 # T52: Rollback restart failure MUST NOT print ROLLBACK_COMPLETE, MUST write recovery-failed-*.report & block subsequent ops

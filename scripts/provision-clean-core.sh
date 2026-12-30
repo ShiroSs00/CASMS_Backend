@@ -621,9 +621,13 @@ if [ "$MODE" = "enable-demo-sepay" ]; then
   # Always clear exported .env vars before invoking docker compose so shell env NEVER overrides --env-file
   run_clean_compose_up_backend() {
     (
-      for _v in $(compgen -e COREIAM_ SPRING_ CASMS_WEATHER_ POSTGRES_ 2>/dev/null || true); do
-        unset "$_v"
-      done
+      while IFS= read -r v; do
+        case "$v" in
+          COREIAM_*|SPRING_*|CASMS_WEATHER_*|POSTGRES_*)
+            unset "$v"
+            ;;
+        esac
+      done < <(compgen -e)
       docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps "$BACKEND_CONTAINER"
     )
   }
