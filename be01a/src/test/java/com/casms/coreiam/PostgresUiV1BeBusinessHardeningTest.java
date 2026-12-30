@@ -351,7 +351,7 @@ class PostgresUiV1BeBusinessHardeningTest {
                 .isEqualTo(426_400L);
 
         // R05: Legacy (LEGACY_APPROVAL) rate also creates bounded future successor instead of mutating in place
-        UUID finUserId = jdbc.queryForObject("SELECT id FROM casms_core.app_user WHERE role = 'FINANCE_OFFICER' LIMIT 1", UUID.class);
+        UUID finUserId = seedUserId(HumanRole.FINANCE_OFFICER, null);
         UUID legacyRateId = UUID.randomUUID();
         new TransactionTemplate(transactions).executeWithoutResult(st -> {
             jdbc.update("""
