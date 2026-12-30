@@ -154,6 +154,19 @@ class CoreApiErrors {
                 return structuredConflict("DUPLICATE_MENU_PRODUCT", "productId",
                         "Duplicate product in menu.");
             }
+            if (msg.contains("cruise_template_code_key")) {
+                return structuredConflict("TEMPLATE_CODE_EXISTS", "code",
+                        "Cruise template code already exists.");
+            }
+            if (msg.contains("cruise_template_itinerary_snapshot_check")) {
+                var bad = new java.util.LinkedHashMap<String, Object>();
+                bad.put("status", HttpStatus.BAD_REQUEST.value());
+                bad.put("error", HttpStatus.BAD_REQUEST.getReasonPhrase());
+                bad.put("code", "INVALID_ITINERARY_SNAPSHOT");
+                bad.put("field", "itinerarySnapshot");
+                bad.put("message", "itinerarySnapshot must be a JSON array.");
+                return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(bad);
+            }
             LOG.warn("Unmapped DataIntegrityViolationException -> 409: {}", msg);
         } else {
             LOG.warn("Lock acquisition conflict -> 409: {}", ex.getMessage());

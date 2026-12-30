@@ -94,5 +94,16 @@ class BeHandoffR3_20261229UnitTest {
                 null, null, null, 1L, "OV-2701-0211", "Hành trình Vịnh Hạ Long");
         assertThat(ver.cruiseCode()).isEqualTo("OV-2701-0211");
         assertThat(ver.cruiseTitle()).isEqualTo("Hành trình Vịnh Hạ Long");
+
+        CoreApiErrors errors = new CoreApiErrors();
+        var dupCode = errors.conflict(new org.springframework.dao.DataIntegrityViolationException(
+                "dup", new RuntimeException("duplicate key value violates unique constraint \"cruise_template_code_key\"")));
+        assertThat(dupCode.getStatusCode().value()).isEqualTo(409);
+        assertThat(dupCode.getBody()).containsEntry("code", "TEMPLATE_CODE_EXISTS");
+
+        var badSnap = errors.conflict(new org.springframework.dao.DataIntegrityViolationException(
+                "chk", new RuntimeException("new row violates check constraint \"cruise_template_itinerary_snapshot_check\"")));
+        assertThat(badSnap.getStatusCode().value()).isEqualTo(400);
+        assertThat(badSnap.getBody()).containsEntry("code", "INVALID_ITINERARY_SNAPSHOT");
     }
 }

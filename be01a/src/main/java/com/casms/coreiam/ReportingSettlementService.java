@@ -96,7 +96,7 @@ class ReportingSettlementService {
                 """, req.actualVnd(), req.evidenceRef().trim(), actor.id(), Timestamp.from(now), costId);
         recordCostHistory(costId, cruiseId, "ACTUAL_SUBMITTED", prevActual, req.actualVnd(),
                 prevStatus, "SUBMITTED", req.evidenceRef().trim(), trimOrNull(req.note()), actor.id(), now);
-        return toCostVerificationView(store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId));
+        return loadCostVerificationView(costId);
     }
 
     @Transactional
@@ -121,7 +121,7 @@ class ReportingSettlementService {
                 """, actor.id(), Timestamp.from(now), costId, req.revision()));
         recordCostHistory(costId, cruiseId, "VERIFIED", actual, actual,
                 prevStatus, "VERIFIED", evidence, trimOrNull(req.note()), actor.id(), now);
-        return toCostVerificationView(store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId));
+        return loadCostVerificationView(costId);
     }
 
     @Transactional
@@ -145,7 +145,7 @@ class ReportingSettlementService {
                 """, actor.id(), Timestamp.from(now), req.reason().trim(), costId, req.revision()));
         recordCostHistory(costId, cruiseId, "RETURNED", actual, actual,
                 prevStatus, "RETURNED", string(cost, "evidence_ref"), req.reason().trim(), actor.id(), now);
-        return toCostVerificationView(store.one("SELECT * FROM casms_core.cruise_cost WHERE id = ?", costId));
+        return loadCostVerificationView(costId);
     }
 
     @Transactional(readOnly = true)
@@ -2332,6 +2332,15 @@ class ReportingSettlementService {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID(), costId, cruiseId, action, prevActual, newActual,
                 prevStatus, newStatus, evidenceRef, note, actorId, Timestamp.from(occurredAt));
+    }
+
+    private CruiseCostVerificationView loadCostVerificationView(UUID costId) {
+        return toCostVerificationView(store.one("""
+                SELECT cc.*, c.code AS cruise_code, c.title AS cruise_title
+                FROM casms_core.cruise_cost cc
+                JOIN casms_core.cruise c ON c.id = cc.cruise_id
+                WHERE cc.id = ?
+                """, costId));
     }
 
     private CruiseCostVerificationView toCostVerificationView(Map<String, Object> r) {
