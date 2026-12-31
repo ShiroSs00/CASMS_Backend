@@ -170,13 +170,13 @@ class PostgresItineraryFeasibilityTest {
                         Map.of("itemCode", "LIFEBOAT_CHECK", "label", "Lifeboats ready", "mandatory", true, "seq", 2)
                 )), 201);
 
-        var tpl = expect("POST", "/api/cruise-templates", ops1, Map.of(
+        var tpl = expect("POST", "/api/cruise-templates", cm, Map.of(
                 "code", code("TMPL"), "name", "Ha Long - Cat Ba 2D1N", "durationDays", 2,
                 "itinerarySnapshot", List.of(), "standardRegulationIds", List.of()), 201);
         String tplId = tpl.path("id").asText();
 
         // A departs at 08:00 (offset 60m after 07:00 arrival), C arrives 17:00 (offset 600m) and departs 18:00 (offset 660m)
-        var tplVer = expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops1, Map.of(
+        var tplVer = expect("POST", "/api/cruise-templates/" + tplId + "/versions", cm, Map.of(
                 "durationDays", 2, "durationNights", 1,
                 "sourceReference", "SYNTHETIC-QA-TPL",
                 "stops", List.of(

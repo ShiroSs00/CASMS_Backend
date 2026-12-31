@@ -12067,7 +12067,7 @@
       },
       "post": {
         "operationId": "createTemplate",
-        "summary": "Create cruise template",
+        "summary": "Create cruise template (CRUISE_MANAGER only)",
         "tags": [
           "BE04 Cruise Planning & Public Catalogue"
         ],
@@ -12337,7 +12337,7 @@
     "/api/cruises/{id}/manager": {
       "put": {
         "operationId": "assignManager",
-        "summary": "Assign cruise manager (ASM)",
+        "summary": "Assign cruise role manager (CRUISE_MANAGER, ACTIVITY_SERVICE_MANAGER, STAFF_MANAGER); returns CruiseManagerView including managerUsername",
         "tags": [
           "BE04 Cruise Planning & Public Catalogue"
         ],
@@ -13321,7 +13321,7 @@
     "/api/cruises/{id}/assignments": {
       "get": {
         "operationId": "rbacListCruiseAssignments",
-        "summary": "List active and historical cruise role assignments",
+        "summary": "List active and historical cruise role assignments including managerUsername",
         "responses": {
           "200": {
             "description": "Assignments"

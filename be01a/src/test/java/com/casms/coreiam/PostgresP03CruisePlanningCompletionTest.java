@@ -107,11 +107,11 @@ class PostgresP03CruisePlanningCompletionTest {
                 .contains(destId.toString());
 
         // 2. P03-02: Create template + explicit 2-stop version, verify read endpoints & mandatory templateVersionId
-        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
+        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", cm, Map.of(
                 "code", "P3TPL-" + suf(), "name", "3D2N Bay Studio", "durationDays", 3), 201).path("id").asText());
         // Stop 1: Day 1 08:00 -> Day 2 18:00 (offset 0..2040m, covers all of Day 2 for shore tour);
         // Leg 1: 18:00..21:00 (180m >= 150m required); Stop 2: Day 2 21:00 -> Day 3 18:00 (2220..3480m)
-        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
+        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", cm, Map.of(
                 "durationDays", 3, "durationNights", 2,
                 "stops", List.of(
                         Map.of("seq", 1, "portId", portId.toString(),

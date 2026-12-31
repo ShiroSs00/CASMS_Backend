@@ -354,9 +354,9 @@ class PostgresOpsSupplierR2HardeningTest {
                 Map.entry("sourceReference", "VN-CHART-R2"),
                 Map.entry("confirmedByExternal", "Maritime Bureau"),
                 Map.entry("confirmedAt", Instant.now().toString())), 201).path("id").asText());
-        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
+        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", cm, Map.of(
                 "code", "TPL-" + tag, "name", "Template R2 " + tag, "durationDays", 3), 201).path("id").asText());
-        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
+        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", cm, Map.of(
                 "durationDays", 3, "durationNights", 2,
                 "stops", List.of(
                         Map.of("seq", 1, "portId", port1Id.toString(),
@@ -476,9 +476,9 @@ class PostgresOpsSupplierR2HardeningTest {
                 Map.entry("sourceReference", "VN-CHART-FN"),
                 Map.entry("confirmedByExternal", "Maritime Bureau"),
                 Map.entry("confirmedAt", Instant.now().toString())), 201).path("id").asText());
-        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", ops, Map.of(
+        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", cm, Map.of(
                 "code", "FTPL-" + tag, "name", "Template Final " + tag, "durationDays", 3), 201).path("id").asText());
-        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", ops, Map.of(
+        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", cm, Map.of(
                 "durationDays", 3, "durationNights", 2,
                 "stops", List.of(
                         Map.of("seq", 1, "portId", port1Id.toString(),

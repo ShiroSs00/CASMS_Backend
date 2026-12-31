@@ -368,9 +368,10 @@ class ItineraryService {
 
     @Transactional
     TemplateVersionView createTemplateVersion(CorePrincipal actor, UUID templateId, TemplateVersionCreate body) {
-        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER);
         required(body);
-        store.one("SELECT id FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", templateId);
+        var tpl = store.one("SELECT id, status FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", templateId);
+        store.state(tpl, "ACTIVE");
         int days = positive(body.durationDays());
         int nights = body.durationNights() == null ? Math.max(0, days - 1) : body.durationNights();
         if (days > 30 || nights < 0 || nights > days) throw error(BAD_REQUEST);

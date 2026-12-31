@@ -69,8 +69,13 @@ final class CruiseDtos {
 
     // --- Commercial Setup: Manager/Role Assignments, Teams, Offerings, Windows, Packages, Costs ---
     record CruiseManagerInput(UUID managerUserId, String assignmentType) {}
-    record CruiseManagerView(UUID id, UUID cruiseId, UUID managerUserId, String assignmentType,
-                             UUID assignedBy, Instant assignedAt, boolean active) {}
+    record CruiseManagerView(UUID id, UUID cruiseId, UUID managerUserId, String managerUsername, String assignmentType,
+                             UUID assignedBy, Instant assignedAt, boolean active) {
+        CruiseManagerView(UUID id, UUID cruiseId, UUID managerUserId, String assignmentType,
+                          UUID assignedBy, Instant assignedAt, boolean active) {
+            this(id, cruiseId, managerUserId, null, assignmentType, assignedBy, assignedAt, active);
+        }
+    }
     record CruiseTeamInput(TeamRole teamRole, UUID supplierTeamId, UUID contractId) {}
     record CruiseTeamView(UUID id, TeamRole teamRole, UUID supplierId, UUID supplierTeamId, UUID contractId,
                           int headcountInfo, int billableDays, long dayRateVnd, long totalCostVnd,

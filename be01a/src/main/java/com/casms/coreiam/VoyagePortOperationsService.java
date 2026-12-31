@@ -32,7 +32,7 @@ import static org.springframework.http.HttpStatus.*;
  * Non-negotiable invariants enforced server-side:
  * 1. APPROVED PLAN (cruise_port, cruise.departure_at/return_at, cruise_offering, offering_window) is IMMUTABLE.
  * 2. STRICT ACTIVITY INVARIANT: Never shift, shorten, cancel, recreate or reassign any onboard/onshore offering_window.
- * 3. Only actively assigned STAFF_MANAGER (or OPERATIONS_MANAGER) on an IN_PROGRESS voyage (sync not CLOSED) may mutate.
+ * 3. Only actively assigned STAFF_MANAGER on an IN_PROGRESS voyage (sync not CLOSED) may mutate.
  * 4. All writes use optimistic revision + idempotency key + transactional advisory lock.
  */
 @Service
@@ -330,9 +330,15 @@ class VoyagePortOperationsService {
             throw error(CONFLICT);
         }
 
-        // BE-22 D: Enforce full chronological ordering across stops & within stop:
-        // prevStop.ACTUAL_DEPARTURE <= ACTUAL_ARRIVAL <= ACTUAL_DISEMBARK < ACTUAL_RETURN_TO_SHIP <= ACTUAL_DEPARTURE <= nextStop.ACTUAL_ARRIVAL
+        // BE-22 D + UI-V1 BE-03: Enforce stop-type sequence & chronological ordering across stops & within stop:
+        // - Departure port (seq == 1): ACTUAL_DEPARTURE does NOT require ACTUAL_ARRIVAL.
+        // - Intermediate port (1 < seq < maxSeq): ACTUAL_ARRIVAL required before DISEMBARK/RETURN/DEPARTURE; DISEMBARK required before RETURN.
+        // - Final port (seq == maxSeq && maxSeq > 1): ACTUAL_DEPARTURE is not allowed (voyage ends on arrival); ACTUAL_ARRIVAL required before DISEMBARK/RETURN.
+        // - Chronological invariant: prevStop.ACTUAL_DEPARTURE <= ACTUAL_ARRIVAL <= ACTUAL_DISEMBARK < ACTUAL_RETURN_TO_SHIP <= ACTUAL_DEPARTURE <= nextStop.ACTUAL_ARRIVAL
         int stopSeq = integer(stop, "seq");
+        Integer maxSeqVal = store.jdbc.queryForObject(
+                "SELECT MAX(seq) FROM casms_core.cruise_port WHERE cruise_id = ?", Integer.class, cruiseId);
+        int maxSeq = maxSeqVal == null ? stopSeq : maxSeqVal;
         var arrRow = "ACTUAL_ARRIVAL".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_ARRIVAL");
         var disRow = "ACTUAL_DISEMBARK".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_DISEMBARK");
         var retRow = "ACTUAL_RETURN_TO_SHIP".equals(eventType) ? null : findCanonicalActual(stopId, "ACTUAL_RETURN_TO_SHIP");
@@ -341,6 +347,21 @@ class VoyagePortOperationsService {
         Instant effDis = "ACTUAL_DISEMBARK".equals(eventType) ? actualAt : (disRow == null ? null : instant(disRow, "actual_at"));
         Instant effRet = "ACTUAL_RETURN_TO_SHIP".equals(eventType) ? actualAt : (retRow == null ? null : instant(retRow, "actual_at"));
         Instant effDep = "ACTUAL_DEPARTURE".equals(eventType) ? actualAt : (depRow == null ? null : instant(depRow, "actual_at"));
+
+        if ("ACTUAL_DEPARTURE".equals(eventType) && maxSeq > 1 && stopSeq == maxSeq) {
+            throw error(UNPROCESSABLE_ENTITY, "FINAL_PORT_DEPARTURE_NOT_ALLOWED", "eventType",
+                    "Cannot record ACTUAL_DEPARTURE at the final port of a voyage.");
+        }
+        if (stopSeq > 1 && ("ACTUAL_DISEMBARK".equals(eventType)
+                || "ACTUAL_RETURN_TO_SHIP".equals(eventType)
+                || "ACTUAL_DEPARTURE".equals(eventType)) && effArr == null) {
+            throw error(UNPROCESSABLE_ENTITY, "ACTUAL_ARRIVAL_REQUIRED", "eventType",
+                    "ACTUAL_ARRIVAL must be recorded at this port before " + eventType + ".");
+        }
+        if ("ACTUAL_RETURN_TO_SHIP".equals(eventType) && effDis == null) {
+            throw error(UNPROCESSABLE_ENTITY, "ACTUAL_DISEMBARK_REQUIRED", "eventType",
+                    "ACTUAL_DISEMBARK must be recorded before ACTUAL_RETURN_TO_SHIP.");
+        }
 
         if (effArr != null && effDis != null && effDis.isBefore(effArr)) throw error(UNPROCESSABLE_ENTITY);
         if (effDis != null && effRet != null && !effRet.isAfter(effDis)) throw error(UNPROCESSABLE_ENTITY);
@@ -856,22 +877,18 @@ class VoyagePortOperationsService {
     }
 
     private void authorizeOperationalWritePreview(CorePrincipal actor, UUID cruiseId) {
-        store.authorize(actor, OPERATIONS_MANAGER, STAFF_MANAGER);
+        store.authorize(actor, STAFF_MANAGER);
         var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId);
-        if (actor.role() == STAFF_MANAGER) {
-            requireAssignedRole(actor.id(), cruiseId, "STAFF_MANAGER");
-        }
+        requireAssignedRole(actor.id(), cruiseId, "STAFF_MANAGER");
         if (!"IN_PROGRESS".equals(string(cruise, "status"))) {
             throw error(CONFLICT);
         }
     }
 
     private void requireOperationalWrite(CorePrincipal actor, UUID cruiseId) {
-        store.authorize(actor, OPERATIONS_MANAGER, STAFF_MANAGER);
+        store.authorize(actor, STAFF_MANAGER);
         var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ? FOR UPDATE", cruiseId);
-        if (actor.role() == STAFF_MANAGER) {
-            requireAssignedRole(actor.id(), cruiseId, "STAFF_MANAGER");
-        }
+        requireAssignedRole(actor.id(), cruiseId, "STAFF_MANAGER");
         if (!"IN_PROGRESS".equals(string(cruise, "status")) || offlineSync.isCruiseSyncClosed(cruiseId)) {
             throw error(CONFLICT);
         }

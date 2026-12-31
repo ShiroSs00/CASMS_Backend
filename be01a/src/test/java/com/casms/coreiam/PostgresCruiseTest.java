@@ -87,7 +87,7 @@ class PostgresCruiseTest {
                 Map.of("code", code("REG"), "scopeKind", "COMMON", "title", "Safety Briefing", "body", "Mandatory"), 201);
         var specReg = expect("POST", "/api/regulations", opsMaker,
                 Map.of("code", code("SREG"), "scopeKind", "SPECIFIC", "title", "Bay Rules", "body", "No plastic"), 201);
-        var tmpl = expect("POST", "/api/cruise-templates", opsMaker, Map.of(
+        var tmpl = expect("POST", "/api/cruise-templates", cm, Map.of(
                 "code", code("TMP"), "name", "Ha Long 2D1N", "durationDays", 2,
                 "itinerarySnapshot", List.of(Map.of("seq", 1, "port", "Ha Long"), Map.of("seq", 2, "port", "Lan Ha")),
                 "standardRegulationIds", List.of(specReg.path("id").asText())), 201);
