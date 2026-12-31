@@ -175,7 +175,8 @@ class PostgresUiV1BeBusinessHardeningTest {
         // Verify exact canonical VND parity across Statement, Supplier Analytics, and Supplier Payables (ZERO double counting!)
         var stmt = expect("GET", "/api/internal/finance/suppliers/" + supId + "/statement", fin, null, 200);
         var analytics = expect("GET", "/api/supplier/me/analytics", supTok, null, 200);
-        var payablesPage = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=100&q=" + stmt.path("supplierCode").asText(), fin, null, 200);
+        var payablesPage = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=100&q="
+                + java.net.URLEncoder.encode(stmt.path("supplierName").asText(), java.nio.charset.StandardCharsets.UTF_8), fin, null, 200);
         JsonNode payableRow = null;
         for (JsonNode row : payablesPage.path("items")) {
             if (supId.toString().equals(row.path("supplierId").asText())) payableRow = row;

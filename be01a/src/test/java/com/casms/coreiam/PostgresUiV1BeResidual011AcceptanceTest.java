@@ -406,7 +406,8 @@ class PostgresUiV1BeResidual011AcceptanceTest {
         // Cross-surface SQL vs HTTP parity for BOTH COMMERCIAL and CREW_RENTAL suppliers
         var commStmt = expect("GET", "/api/internal/finance/suppliers/" + commSupId + "/statement", fin.token(), null, 200);
         var commDash = expect("GET", "/api/supplier/me/dashboard", commSup.token(), null, 200);
-        var commPayables = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=50&q=" + commStmt.path("supplierCode").asText(),
+        var commPayables = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=50&q="
+                + java.net.URLEncoder.encode(commStmt.path("supplierName").asText(), java.nio.charset.StandardCharsets.UTF_8),
                 fin.token(), null, 200);
         JsonNode commRow = findBySupplierId(commPayables.path("items"), commSupId);
         assertThat(commRow).isNotNull();
@@ -417,7 +418,8 @@ class PostgresUiV1BeResidual011AcceptanceTest {
         assertThat(commDash.path("pendingSettlementVnd").asLong()).isEqualTo(0L);
 
         var crewStmt = expect("GET", "/api/internal/finance/suppliers/" + crewSupId + "/statement", fin.token(), null, 200);
-        var crewPayables = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=50&q=" + crewStmt.path("supplierCode").asText(),
+        var crewPayables = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=50&q="
+                + java.net.URLEncoder.encode(crewStmt.path("supplierName").asText(), java.nio.charset.StandardCharsets.UTF_8),
                 fin.token(), null, 200);
         JsonNode crewRow = findBySupplierId(crewPayables.path("items"), crewSupId);
         assertThat(crewRow).isNotNull();
