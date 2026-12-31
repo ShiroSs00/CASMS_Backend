@@ -149,7 +149,7 @@ class PostgresUiV1BeBusinessHardeningTest {
         var commAdj2 = expect("POST", "/api/internal/finance/settlements/" + commStlId + "/adjustments", fin,
                 Map.of("amountVnd", -50_000L, "reason", "Minor deduction", "revision", commAdj1.path("revision").asLong()), 201);
         var commFin = expect("POST", "/api/internal/finance/settlements/" + commStlId + "/finalize", fin,
-                Map.of("revision", commAdj2.path("revision").asLong()), 200);
+                Map.of("revision", commAdj2.path("revision").asLong(), "dueDate", TODAY.plusDays(15).toString()), 200);
         assertThat(commFin.path("approvedAmountVnd").asLong()).isEqualTo(1_150_000L);
         assertThat(commFin.path("canRecordPayment").asBoolean()).isTrue();
 
@@ -175,7 +175,8 @@ class PostgresUiV1BeBusinessHardeningTest {
         // Verify exact canonical VND parity across Statement, Supplier Analytics, and Supplier Payables (ZERO double counting!)
         var stmt = expect("GET", "/api/internal/finance/suppliers/" + supId + "/statement", fin, null, 200);
         var analytics = expect("GET", "/api/supplier/me/analytics", supTok, null, 200);
-        var payablesPage = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=100", fin, null, 200);
+        var payablesPage = expect("GET", "/api/internal/finance/supplier-payables?page=0&size=100&q="
+                + java.net.URLEncoder.encode(stmt.path("supplierName").asText(), java.nio.charset.StandardCharsets.UTF_8), fin, null, 200);
         JsonNode payableRow = null;
         for (JsonNode row : payablesPage.path("items")) {
             if (supId.toString().equals(row.path("supplierId").asText())) payableRow = row;
@@ -309,15 +310,15 @@ class PostgresUiV1BeBusinessHardeningTest {
                 INSERT INTO casms_core.supplier_settlement(
                     id, settlement_code, cruise_id, supplier_id, settlement_type, status,
                     gross_amount_vnd, commission_amount_vnd,
-                    payable_amount_vnd, adjustment_amount_vnd, approved_amount_vnd, created_by, finalized_by, finalized_at)
-                VALUES (?, ?, ?, ?, 'COMMERCIAL', 'FINALIZED', 520000, 93600, 426400, 0, 426400, ?, ?, now())
+                    payable_amount_vnd, adjustment_amount_vnd, approved_amount_vnd, created_by, finalized_by, finalized_at, due_date)
+                VALUES (?, ?, ?, ?, 'COMMERCIAL', 'FINALIZED', 520000, 93600, 426400, 0, 426400, ?, ?, now(), ?)
                 """, histStlId, "STL-R05-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(),
-                refCruiseId, supId, adminId, adminId));
+                refCruiseId, supId, adminId, adminId, Date.valueOf(TODAY.plusDays(15))));
 
-        // Overlapping PATCH on referenced rate -> 409 RATE_EDIT_CONFLICT with blockers
+        // Conflicting cutoff PATCH on referenced rate (effectiveFrom TODAY+6 cuts through cruise returning TODAY+7) -> 409 RATE_EDIT_CONFLICT with blockers
         var refOverlap = raw("PATCH", "/api/supplier/me/contracts/" + cid + "/rates/" + rateId, sup, Map.of(
                 "priceVnd", 650000, "commissionRate", new BigDecimal("0.18"),
-                "effectiveFrom", TODAY.plusDays(10).toString(), "effectiveTo", TODAY.plusDays(40).toString(),
+                "effectiveFrom", TODAY.plusDays(6).toString(), "effectiveTo", TODAY.plusDays(40).toString(),
                 "revision", edited.path("revision").asLong()));
         assertThat(refOverlap.statusCode()).isEqualTo(409);
         assertThat(json.readTree(refOverlap.body()).path("code").asText()).isEqualTo("RATE_EDIT_CONFLICT");

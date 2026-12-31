@@ -57,8 +57,12 @@ final class ReportingSettlementDtos {
                                       long totalElements, long totalContributionVnd,
                                       int page, int size, List<FinanceReconciliationItem> items) {}
 
-    // --- BE07-06: Supplier Settlement ---
-    record SettlementFinalizeRequest(Long revision) {}
+    // --- BE07-06 & BE-SETTLE-01: Supplier Settlement ---
+    record SettlementFinalizeRequest(Long revision, String dueDate) {
+        SettlementFinalizeRequest(Long revision) {
+            this(revision, (String) null);
+        }
+    }
     record SettlementPaymentRequest(UUID clientPaymentId, Long amountVnd, LocalDate paymentDate,
                                     String evidenceRef, String note) {}
     record SettlementAdjustmentRequest(Long revision, Long amountVnd, String reason) {}
@@ -76,7 +80,24 @@ final class ReportingSettlementDtos {
                                   UUID finalizedBy, Instant finalizedAt,
                                   List<SettlementLineView> lines, List<SettlementPaymentView> payments,
                                   String supplierName, String cruiseCode,
-                                  String obligationStatus, boolean canRecordPayment) {
+                                  String obligationStatus, boolean canRecordPayment,
+                                  LocalDate dueDate, String dueDateStatus, Boolean isOverdue, Integer overdueDays) {
+        SupplierSettlementView(UUID id, String settlementCode, UUID cruiseId, UUID supplierId,
+                               String settlementType, String status, String paymentProgressStatus,
+                               long grossAmountVnd, long commissionAmountVnd, long payableAmountVnd,
+                               long adjustmentAmountVnd, long approvedAmountVnd,
+                               long paidAmountVnd, long outstandingAmountVnd,
+                               long revision, UUID createdBy, Instant createdAt,
+                               UUID finalizedBy, Instant finalizedAt,
+                               List<SettlementLineView> lines, List<SettlementPaymentView> payments,
+                               String supplierName, String cruiseCode,
+                               String obligationStatus, boolean canRecordPayment) {
+            this(id, settlementCode, cruiseId, supplierId, settlementType, status, paymentProgressStatus,
+                    grossAmountVnd, commissionAmountVnd, payableAmountVnd, adjustmentAmountVnd, approvedAmountVnd,
+                    paidAmountVnd, outstandingAmountVnd, revision, createdBy, createdAt, finalizedBy, finalizedAt,
+                    lines, payments, supplierName, cruiseCode, obligationStatus, canRecordPayment,
+                    null, "NOT_APPLICABLE", Boolean.FALSE, 0);
+        }
         SupplierSettlementView(UUID id, String settlementCode, UUID cruiseId, UUID supplierId,
                                String settlementType, String status, String paymentProgressStatus,
                                long grossAmountVnd, long commissionAmountVnd, long payableAmountVnd,
@@ -107,7 +128,7 @@ final class ReportingSettlementDtos {
         }
     }
 
-    // --- BE-01 (UI-06, ADD-01..04): Canonical Per-Grain Supplier Obligation Breakdown ---
+    // --- BE-01 & BE-SETTLE-01: Canonical Per-Grain Supplier Obligation Breakdown ---
     record SupplierObligationGrain(UUID supplierId, UUID cruiseId, String cruiseCode, String cruiseStatus,
                                    String settlementType, UUID settlementId, String settlementCode,
                                    String settlementStatus, String obligationStatus, String paymentProgressStatus,
@@ -115,7 +136,24 @@ final class ReportingSettlementDtos {
                                    long baseAmountVnd, long adjustmentVnd, long finalizedApprovedVnd,
                                    long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
                                    long paidVnd, long outstandingFinalizedVnd, long totalOpenObligationVnd,
-                                   long discrepancyVnd) {}
+                                   long discrepancyVnd,
+                                   LocalDate dueDate, String dueDateStatus, Boolean isOverdue, Integer overdueDays,
+                                   long overdueFinalizedVnd, long unknownDueDateOutstandingVnd) {
+        SupplierObligationGrain(UUID supplierId, UUID cruiseId, String cruiseCode, String cruiseStatus,
+                                String settlementType, UUID settlementId, String settlementCode,
+                                String settlementStatus, String obligationStatus, String paymentProgressStatus,
+                                boolean canRecordPayment, String readinessBlocker,
+                                long baseAmountVnd, long adjustmentVnd, long finalizedApprovedVnd,
+                                long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
+                                long paidVnd, long outstandingFinalizedVnd, long totalOpenObligationVnd,
+                                long discrepancyVnd) {
+            this(supplierId, cruiseId, cruiseCode, cruiseStatus, settlementType, settlementId, settlementCode,
+                    settlementStatus, obligationStatus, paymentProgressStatus, canRecordPayment, readinessBlocker,
+                    baseAmountVnd, adjustmentVnd, finalizedApprovedVnd, plannedCommittedVnd, inProgressVnd,
+                    pendingSettlementVnd, paidVnd, outstandingFinalizedVnd, totalOpenObligationVnd, discrepancyVnd,
+                    null, "NOT_APPLICABLE", Boolean.FALSE, 0, 0L, 0L);
+        }
+    }
 
     // --- BE07-04 & BE07-12: Supplier & ASM Detailed Dashboard (Single Canonical Engine) ---
     record ProductUsageSummary(UUID productId, String productCode, String productName, String unit, long totalQuantity) {}
@@ -140,7 +178,8 @@ final class ReportingSettlementDtos {
                                      long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
                                      long finalizedApprovedVnd, long outstandingFinalizedVnd,
                                      long totalOpenObligationVnd, long adjustmentVnd, long discrepancyVnd,
-                                     List<SupplierObligationGrain> obligationBreakdown) {
+                                     List<SupplierObligationGrain> obligationBreakdown,
+                                     long overdueFinalizedVnd, long unknownDueDateOutstandingVnd) {
         SupplierDetailedDashboard(ReportMetadata meta, UUID supplierId, String supplierName, String supplierKind,
                                   int activeOfferings, int activeMenus, int activeProducts,
                                   int activeContracts, int expiringContracts,
@@ -162,7 +201,7 @@ final class ReportingSettlementDtos {
                     onboardAttendanceEvents, onshoreAttendanceEvents, commercialGrossVnd, commercialCommissionVnd,
                     commercialPayableVnd, crewRentalPayableVnd, totalPayableVnd, settledPaidVnd,
                     outstandingPayableVnd, productBreakdown, cruiseBreakdown,
-                    0L, 0L, 0L, 0L, 0L, outstandingPayableVnd, 0L, 0L, List.of());
+                    0L, 0L, 0L, 0L, 0L, outstandingPayableVnd, 0L, 0L, List.of(), 0L, 0L);
         }
     }
 
@@ -201,7 +240,8 @@ final class ReportingSettlementDtos {
                                       long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
                                       long outstandingFinalizedVnd, long totalOpenObligationVnd,
                                       long adjustmentVnd, long discrepancyVnd,
-                                      List<SupplierObligationGrain> obligationBreakdown) {
+                                      List<SupplierObligationGrain> obligationBreakdown,
+                                      long overdueFinalizedVnd, long unknownDueDateOutstandingVnd) {
         SupplierFinancialStatement(ReportMetadata meta, UUID supplierId, String supplierName,
                                    long commercialGrossVnd, long commercialCommissionVnd,
                                    long commercialPayableVnd, long crewRentalPayableVnd,
@@ -210,7 +250,7 @@ final class ReportingSettlementDtos {
                                    List<SupplierSettlementView> settlements) {
             this(meta, supplierId, supplierName, commercialGrossVnd, commercialCommissionVnd,
                     commercialPayableVnd, crewRentalPayableVnd, totalPayableVnd, approvedSettlementVnd,
-                    paidVnd, outstandingVnd, settlements, 0L, 0L, 0L, 0L, outstandingVnd, 0L, 0L, List.of());
+                    paidVnd, outstandingVnd, settlements, 0L, 0L, 0L, 0L, outstandingVnd, 0L, 0L, List.of(), 0L, 0L);
         }
     }
     record SupplierPayableSummaryRow(UUID supplierId, String supplierName, String supplierKind,
@@ -219,14 +259,15 @@ final class ReportingSettlementDtos {
                                      long unsettledAccruedVnd, long discrepancyVnd,
                                      long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
                                      long outstandingFinalizedVnd, long totalOpenObligationVnd,
-                                     long adjustmentVnd) {
+                                     long adjustmentVnd,
+                                     long overdueFinalizedVnd, long unknownDueDateOutstandingVnd) {
         SupplierPayableSummaryRow(UUID supplierId, String supplierName, String supplierKind,
                                   long accruedPayableVnd, long approvedSettlementVnd,
                                   long paidVnd, long outstandingVnd,
                                   long unsettledAccruedVnd, long discrepancyVnd) {
             this(supplierId, supplierName, supplierKind, accruedPayableVnd, approvedSettlementVnd,
                     paidVnd, outstandingVnd, unsettledAccruedVnd, discrepancyVnd,
-                    0L, 0L, 0L, 0L, outstandingVnd, 0L);
+                    0L, 0L, 0L, 0L, outstandingVnd, 0L, 0L, 0L);
         }
     }
     record SupplierPayablesPage(ReportMetadata meta, long totalAccruedPayableVnd, long totalPaidVnd,
@@ -235,12 +276,13 @@ final class ReportingSettlementDtos {
                                 long totalFinalizedApprovedVnd, long totalFinalizedOutstandingVnd,
                                 long totalPendingSettlementVnd, long totalPlannedCommittedVnd,
                                 long totalInProgressVnd, long totalOpenObligationVnd,
-                                long totalDiscrepancyVnd) {
+                                long totalDiscrepancyVnd,
+                                long totalOverdueFinalizedVnd, long totalUnknownDueDateOutstandingVnd) {
         SupplierPayablesPage(ReportMetadata meta, long totalAccruedPayableVnd, long totalPaidVnd,
                              long totalOutstandingVnd, long totalSuppliers, int page, int size,
                              List<SupplierPayableSummaryRow> items) {
             this(meta, totalAccruedPayableVnd, totalPaidVnd, totalOutstandingVnd, totalSuppliers, page, size, items,
-                    0L, 0L, 0L, 0L, 0L, totalOutstandingVnd, 0L);
+                    0L, 0L, 0L, 0L, 0L, totalOutstandingVnd, 0L, 0L, 0L);
         }
     }
 

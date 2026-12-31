@@ -92,11 +92,41 @@ class SupplierCatalog {
         return result;
     }
 
-    private static void attachTeamPermissions(Map<String, Object> target, List<String> caps) {
-        boolean activeCrew = "ACTIVE".equals(target.get("status")) && "CREW".equals(target.get("kind"));
-        List<String> allowed = activeCrew
+    record SupplierAuthMetadata(
+            String supplierKind,
+            String supplierStatus,
+            List<String> supplierCapabilities,
+            List<String> allowedTeamTypes,
+            boolean canCreateTeam) {}
+
+    @Transactional(readOnly = true)
+    SupplierAuthMetadata authMetadataForSupplier(UUID supplierId) {
+        if (supplierId == null) {
+            return new SupplierAuthMetadata(null, null, List.of(), List.of(), false);
+        }
+        var rows = store.jdbc.queryForList(
+                "SELECT kind, status FROM casms_core.supplier WHERE id = ?", supplierId);
+        if (rows.isEmpty()) {
+            return new SupplierAuthMetadata(null, null, List.of(), List.of(), false);
+        }
+        String kind = String.valueOf(rows.getFirst().get("kind"));
+        String status = String.valueOf(rows.getFirst().get("status"));
+        var caps = store.jdbc.queryForList(
+                "SELECT capability FROM casms_core.supplier_capability WHERE supplier_id = ? ORDER BY capability",
+                String.class, supplierId);
+        List<String> allowed = computeAllowedTeamTypes(status, kind, caps);
+        return new SupplierAuthMetadata(kind, status, List.copyOf(caps), allowed, !allowed.isEmpty());
+    }
+
+    static List<String> computeAllowedTeamTypes(Object status, Object kind, List<String> caps) {
+        boolean activeCrew = "ACTIVE".equals(status) && "CREW".equals(kind);
+        return activeCrew
                 ? caps.stream().filter(c -> "SHIP_CREW".equals(c) || "HOUSEKEEPING_CREW".equals(c)).toList()
                 : List.of();
+    }
+
+    private static void attachTeamPermissions(Map<String, Object> target, List<String> caps) {
+        List<String> allowed = computeAllowedTeamTypes(target.get("status"), target.get("kind"), caps);
         target.put("allowed_team_types", allowed);
         target.put("can_create_team", !allowed.isEmpty());
     }

@@ -77,13 +77,13 @@ jobs:
           COREIAM_SEPAY_ACCOUNT_NUMBER: "0000000001"
         run: mvn -B clean test
 
-      - name: Official PG17 Deployment DB Gate (verify-clean-core-db.sh --require-version=50 on real V50 DB)
+      - name: Official PG17 Deployment DB Gate (verify-clean-core-db.sh --require-version=52 on real V52 DB)
         env:
           PGPASSWORD: postgres_ci_${{ github.run_id }}
           COREIAM_DATABASE_NAME: casms_be01a_ci_fresh
         run: |
           set -euo pipefail
-          bash scripts/verify-clean-core-db.sh --mode=update --require-version=50 LOCAL
+          bash scripts/verify-clean-core-db.sh --mode=update --require-version=52 LOCAL
 
       - name: Upgrade V46 IAM-R02 (0bd71d09) -> HEAD (V47) compatibility & IAM+Fleet regression
         env:
@@ -260,6 +260,8 @@ jobs:
           jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V48__fleet_standard_catalog_policy_live_model_codes.sql$"
           jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V49__shore_confirmation_partial_unique.sql$"
           jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V50__direct_rate_activation_and_edit_guards.sql$"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V51__atomic_rate_supersession_and_history_guards.sql$"
+          jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/core-migration/V52__supplier_settlement_due_date.sql$"
           ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/migration/"
           ! jar tf "$JAR_PATH" | grep -q "^BOOT-INF/classes/db/legacy-migration/"
           echo "Verified single Clean Core executable JAR: $JAR_PATH"

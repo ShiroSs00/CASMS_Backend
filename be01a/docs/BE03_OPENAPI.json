@@ -13776,10 +13776,41 @@
     "/api/internal/finance/settlements/{id}/finalize": {
       "post": {
         "operationId": "finalizeSettlement",
-        "summary": "ReportingSettlementApi.finalizeSettlement (FINANCE_OFFICER)",
+        "summary": "Finalize supplier settlement (FINANCE_OFFICER). Requires Finance-selected dueDate (YYYY-MM-DD VN) when approvedAmountVnd > 0; must omit/null dueDate when approvedAmountVnd == 0.",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "SETTLEMENT_DUE_DATE_REQUIRED (missing dueDate for positive settlement) or SETTLEMENT_DUE_DATE_INVALID (past date, malformed date, or dueDate supplied for zero-obligation)"
+          },
+          "409": {
+            "description": "Stale revision, readiness not met, or invalid status transition"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "dueDate": {
+                    "type": "string",
+                    "format": "date",
+                    "nullable": true,
+                    "description": "Required (YYYY-MM-DD, >= finalized_at Asia/Ho_Chi_Minh date) when approvedAmountVnd > 0; must be null/omitted when approvedAmountVnd == 0."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -14524,7 +14555,8 @@
           "200": {
             "description": "OK"
           }
-        }
+        },
+        "description": "Returns per-row ShoreTripConfirmationView including authoritative canRevoke (boolean) and revokeBlocker (nullable string, e.g. NO_ELIGIBLE_SHORE_OFFERING)."
       },
       "post": {
         "tags": [
@@ -16294,6 +16326,38 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "supplierKind": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "SERVICE_ACTIVITY",
+              "CREW",
+              "COMBINED"
+            ]
+          },
+          "supplierStatus": {
+            "type": "string",
+            "nullable": true
+          },
+          "supplierCapabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowedTeamTypes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "SHIP_CREW",
+                "HOUSEKEEPING"
+              ]
+            }
+          },
+          "canCreateTeam": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
@@ -16623,6 +16687,39 @@
           "eligible": {
             "type": "boolean",
             "description": "Current Vietnam date is inside the applicable active contract interval, inclusive of both dates. Where applicable, the rate or team must also be approved."
+          },
+          "is_referenced": {
+            "type": "boolean"
+          },
+          "can_edit_in_place": {
+            "type": "boolean"
+          },
+          "can_supersede": {
+            "type": "boolean"
+          },
+          "edit_mode": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "DIRECT_CREATED",
+              "IN_PLACE",
+              "SUCCESSOR_CREATED"
+            ]
+          },
+          "original_effective_to": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "superseded_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "superseded_by": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
           }
         },
         "additionalProperties": false,

@@ -45,6 +45,7 @@ class SupplierSettlementMapping {
     @Column(name = "created_at", nullable = false) private Instant createdAt;
     @Column(name = "finalized_by") private UUID finalizedBy;
     @Column(name = "finalized_at") private Instant finalizedAt;
+    @Column(name = "due_date") private LocalDate dueDate;
     @Column(name = "updated_at", nullable = false) private Instant updatedAt;
     protected SupplierSettlementMapping() {}
 }
