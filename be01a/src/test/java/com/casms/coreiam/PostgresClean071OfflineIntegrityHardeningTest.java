@@ -266,7 +266,7 @@ class PostgresClean071OfflineIntegrityHardeningTest {
         UUID stlId = UUID.fromString(settlements.get(0).path("id").asText());
         long stlRev = settlements.get(0).path("revision").asLong();
         expect("POST", "/api/internal/finance/settlements/" + stlId + "/finalize", fx.finance(),
-                Map.of("revision", stlRev, "dueDate", clock.instant().atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate().plusDays(15).toString()), 200);
+                Map.of("revision", stlRev, "dueDate", clock.now().atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate().plusDays(15).toString()), 200);
 
         // Reopen AFTER finalized settlement -> 409!
         assertThat(sendRaw("POST", "/api/cruises/" + fx.cruiseId() + "/sync/reopen", fx.ops(), Map.of(),
