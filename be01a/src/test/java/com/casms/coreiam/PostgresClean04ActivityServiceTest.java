@@ -208,9 +208,9 @@ class PostgresClean04ActivityServiceTest {
         Instant dep = d0.atTime(8, 0).atZone(VN).toInstant();
         Instant ret = d0.plusDays(2).atTime(18, 0).atZone(VN).toInstant();
         UUID legVerId = createRouteLeg(fx.ops, fx.port1, fx.port2, fx.modelVerId, d0.minusDays(5), d0.plusDays(15));
-        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", fx.ops, Map.of(
+        UUID tplId = UUID.fromString(expect("POST", "/api/cruise-templates", fx.cm, Map.of(
                 "code", "C04T-" + suf(), "name", "C04 Tpl", "durationDays", 3), 201).path("id").asText());
-        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", fx.ops, Map.of(
+        UUID tplVerId = UUID.fromString(expect("POST", "/api/cruise-templates/" + tplId + "/versions", fx.cm, Map.of(
                 "durationDays", 3, "durationNights", 2,
                 "stops", List.of(
                         Map.of("seq", 1, "portId", fx.port1.toString(), "arrivalOffsetMinutes", 0, "departureOffsetMinutes", 2040,

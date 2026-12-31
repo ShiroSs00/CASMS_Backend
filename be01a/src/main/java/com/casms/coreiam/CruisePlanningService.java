@@ -373,7 +373,7 @@ class CruisePlanningService {
 
     @Transactional
     Template createTemplate(CorePrincipal actor, TemplateCreate body) {
-        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER);
         required(body);
         int days = positive(body.durationDays());
         if (days > 30) throw error(BAD_REQUEST);
@@ -412,7 +412,7 @@ class CruisePlanningService {
 
     @Transactional
     Template updateTemplate(CorePrincipal actor, UUID id, TemplatePatch body) {
-        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER);
         required(body);
         var current = store.one("SELECT * FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", id);
         store.state(current, "ACTIVE");
@@ -437,7 +437,7 @@ class CruisePlanningService {
 
     @Transactional
     Template retireTemplate(CorePrincipal actor, UUID id) {
-        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER);
         var current = store.one("SELECT * FROM casms_core.cruise_template WHERE id = ? FOR UPDATE", id);
         if ("RETIRED".equals(string(current, "status"))) throw error(CONFLICT);
         store.changed(store.jdbc.update("""
@@ -454,7 +454,7 @@ class CruisePlanningService {
 
     @Transactional
     ItineraryDtos.TemplateVersionView retireTemplateVersion(CorePrincipal actor, UUID templateId, UUID versionId) {
-        store.authorize(actor, CRUISE_MANAGER, OPERATIONS_MANAGER);
+        store.authorize(actor, CRUISE_MANAGER);
         var ver = store.one("""
                 SELECT id, status FROM casms_core.cruise_template_version
                 WHERE id = ? AND template_id = ? FOR UPDATE
@@ -1075,11 +1075,16 @@ class CruisePlanningService {
     @Transactional(readOnly = true)
     List<CruiseManagerView> listAssignments(CorePrincipal actor, UUID cruiseId) {
         authorizeCruiseRead(actor, cruiseId);
-        return store.jdbc.queryForList(
-                "SELECT * FROM casms_core.cruise_manager WHERE cruise_id = ? ORDER BY active DESC, assigned_at DESC",
-                cruiseId).stream().map(row -> new CruiseManagerView(
-                uuid(row, "id"), cruiseId, uuid(row, "manager_user_id"), string(row, "assignment_type"),
-                uuid(row, "assigned_by"), instant(row, "assigned_at"), Boolean.TRUE.equals(row.get("active"))
+        return store.jdbc.queryForList("""
+                SELECT cm.*, u.username AS manager_username
+                FROM casms_core.cruise_manager cm
+                JOIN casms_core.app_user u ON u.id = cm.manager_user_id
+                WHERE cm.cruise_id = ?
+                ORDER BY cm.active DESC, cm.assigned_at DESC
+                """, cruiseId).stream().map(row -> new CruiseManagerView(
+                uuid(row, "id"), cruiseId, uuid(row, "manager_user_id"), string(row, "manager_username"),
+                string(row, "assignment_type"), uuid(row, "assigned_by"), instant(row, "assigned_at"),
+                Boolean.TRUE.equals(row.get("active"))
         )).toList();
     }
 
@@ -1112,7 +1117,7 @@ class CruisePlanningService {
             throw error(CONFLICT);
         }
         UUID managerId = required(body.managerUserId());
-        var user = store.one("SELECT id, role, status FROM casms_core.app_user WHERE id = ?", managerId);
+        var user = store.one("SELECT id, username, role, status FROM casms_core.app_user WHERE id = ?", managerId);
         if (!type.equals(string(user, "role")) || !"ACTIVE".equals(string(user, "status"))) {
             throw error(CONFLICT);
         }
@@ -1134,8 +1139,8 @@ class CruisePlanningService {
         recordCruiseRevision(cruiseId);
         var row = store.one("SELECT * FROM casms_core.cruise_manager WHERE id = ?", id);
         return new CruiseManagerView(uuid(row, "id"), cruiseId, uuid(row, "manager_user_id"),
-                string(row, "assignment_type"), uuid(row, "assigned_by"), instant(row, "assigned_at"),
-                Boolean.TRUE.equals(row.get("active")));
+                string(user, "username"), string(row, "assignment_type"), uuid(row, "assigned_by"),
+                instant(row, "assigned_at"), Boolean.TRUE.equals(row.get("active")));
     }
 
     @Transactional

@@ -62,8 +62,8 @@ class PostgresP031ResidualHardeningTest {
         // Leg between port1 and port2 covering d0..d0+10
         UUID legVerId = createRouteLeg(fx.ops, fx.port1, fx.port2, fx.modelVerId, d0.minusDays(5), d0.plusDays(15));
         // Template 4D3N: Stop1 [0..2040m] (Day1 08:00 -> Day2 18:00), Stop2 [2220..4920m] (Day2 21:00 -> Day4 18:00)
-        UUID tplId = createTemplate(fx.ops, 4);
-        UUID tplVerId = create2StopTemplateVersion(fx.ops, tplId, 4, 3, fx.port1, fx.port2, legVerId, 2040, 2220, 4920);
+        UUID tplId = createTemplate(fx.cm, 4);
+        UUID tplVerId = create2StopTemplateVersion(fx.cm, tplId, 4, 3, fx.port1, fx.port2, legVerId, 2040, 2220, 4920);
 
         JsonNode cruise = expect("POST", "/api/cruises", fx.cm, Map.ofEntries(
                 Map.entry("code", "R01CR-" + suf()), Map.entry("title", "R01 CF-09 Voyage"),
@@ -254,10 +254,10 @@ class PostgresP031ResidualHardeningTest {
         Instant saleClose = d0.minusDays(1).atTime(0, 0).atZone(VN).toInstant();
         UUID legVerId = createRouteLeg(fx.ops, fx.port1, fx.port2, fx.modelVerId, d0.minusDays(5), d0.plusDays(15));
 
-        UUID tplA = createTemplate(fx.ops, 3);
-        UUID verA1 = create2StopTemplateVersion(fx.ops, tplA, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
-        UUID tplB = createTemplate(fx.ops, 3);
-        UUID verB1 = create2StopTemplateVersion(fx.ops, tplB, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
+        UUID tplA = createTemplate(fx.cm, 3);
+        UUID verA1 = create2StopTemplateVersion(fx.cm, tplA, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
+        UUID tplB = createTemplate(fx.cm, 3);
+        UUID verB1 = create2StopTemplateVersion(fx.cm, tplB, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
 
         // 1. Template A + Version of Template B -> 422 on both preview and create!
         expect("POST", "/api/cruise-templates/" + tplA + "/materialize-preview", fx.cm, Map.of(
@@ -275,7 +275,7 @@ class PostgresP031ResidualHardeningTest {
         expect("POST", "/api/cruise-templates/" + tplA + "/materialize-preview", fx.cm, Map.of(
                 "templateVersionId", verA1.toString(), "shipId", fx.shipId.toString(),
                 "departureAt", dep.toString(), "scopeCountry", "VN"), 200);
-        UUID verA2 = create2StopTemplateVersion(fx.ops, tplA, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
+        UUID verA2 = create2StopTemplateVersion(fx.cm, tplA, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
         assertThat(verA2).isNotEqualTo(verA1);
 
         // 3. returnAt mismatch on 2-stop template -> 422 + full rollback (0 cruise rows inserted)!
@@ -320,8 +320,8 @@ class PostgresP031ResidualHardeningTest {
         Instant dep = d0.atTime(8, 0).atZone(VN).toInstant();
         Instant ret = d0.plusDays(2).atTime(18, 0).atZone(VN).toInstant();
         UUID legVerId = createRouteLeg(fx.ops, fx.port1, fx.port2, fx.modelVerId, d0.minusDays(5), d0.plusDays(15));
-        UUID tplId = createTemplate(fx.ops, 3);
-        UUID tplVerId = create2StopTemplateVersion(fx.ops, tplId, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
+        UUID tplId = createTemplate(fx.cm, 3);
+        UUID tplVerId = create2StopTemplateVersion(fx.cm, tplId, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
 
         JsonNode cruise = expect("POST", "/api/cruises", fx.cm, Map.ofEntries(
                 Map.entry("code", "R05CR-" + suf()), Map.entry("title", "R05 Shore Terms"),
@@ -395,8 +395,8 @@ class PostgresP031ResidualHardeningTest {
         Instant saleOpen = LocalDate.now(VN).minusDays(1).atTime(0, 0).atZone(VN).toInstant();
         Instant saleClose = d0.minusDays(1).atTime(0, 0).atZone(VN).toInstant();
         UUID legVerId = createRouteLeg(fx.ops, fx.port1, fx.port2, fx.modelVerId, d0.minusDays(5), d0.plusDays(15));
-        UUID tplId = createTemplate(fx.ops, 3);
-        UUID tplVerId = create2StopTemplateVersion(fx.ops, tplId, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
+        UUID tplId = createTemplate(fx.cm, 3);
+        UUID tplVerId = create2StopTemplateVersion(fx.cm, tplId, 3, 2, fx.port1, fx.port2, legVerId, 2040, 2220, 3480);
 
         JsonNode cruise = expect("POST", "/api/cruises", fx.cm, Map.ofEntries(
                 Map.entry("code", "R08CR-" + suf()), Map.entry("title", "R08 Golden E2E"),

@@ -107,7 +107,7 @@
 | GET | /api/regulations | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-05-listregulations.md](be04-05-listregulations.md) |
 | POST | /api/regulations | OPERATIONS_MANAGER | [be04-06-createregulation.md](be04-06-createregulation.md) |
 | GET | /api/cruise-templates | OPERATIONS_MANAGER / CRUISE_MANAGER | [be04-07-listtemplates.md](be04-07-listtemplates.md) |
-| POST | /api/cruise-templates | OPERATIONS_MANAGER | [be04-08-createtemplate.md](be04-08-createtemplate.md) |
+| POST | /api/cruise-templates | CRUISE_MANAGER | [be04-08-createtemplate.md](be04-08-createtemplate.md) |
 | GET | /api/cruises | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-09-listcruises.md](be04-09-listcruises.md) |
 | GET | /api/cruises/summary | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER / ASM / STAFF_MANAGER / FINANCE_OFFICER | [be03-get-api-cruises-summary.md](be03-get-api-cruises-summary.md) |
 | POST | /api/cruises | OPERATIONS_MANAGER | [be04-10-createcruise.md](be04-10-createcruise.md) |
@@ -115,7 +115,7 @@
 | PUT | /api/cruises/{id}/ports | OPERATIONS_MANAGER | [be04-12-putports.md](be04-12-putports.md) |
 | PUT | /api/cruises/{id}/cabin-prices | OPERATIONS_MANAGER | [be04-13-putcabinprice.md](be04-13-putcabinprice.md) |
 | GET | /api/cruises/{id}/cabins | OPERATIONS_MANAGER / SHIP_MANAGER / CRUISE_MANAGER | [be04-14-listcruisecabins.md](be04-14-listcruisecabins.md) |
-| PUT | /api/cruises/{id}/manager | OPERATIONS_MANAGER | [be04-15-assignmanager.md](be04-15-assignmanager.md) |
+| PUT | /api/cruises/{id}/manager | OPERATIONS_MANAGER (CM/STAFF_MANAGER), CRUISE_MANAGER (ASM) — returns `managerUsername` | [be04-15-assignmanager.md](be04-15-assignmanager.md) |
 | PUT | /api/cruises/{id}/teams | OPERATIONS_MANAGER | [be04-16-assignteam.md](be04-16-assignteam.md) |
 | PUT | /api/cruises/{id}/teams/batch | OPERATIONS_MANAGER | [be04-16-assignteam.md](be04-16-assignteam.md) |
 | POST | /api/cruises/{id}/offerings | OPERATIONS_MANAGER | [be04-17-addoffering.md](be04-17-addoffering.md) |
@@ -152,7 +152,7 @@
 | GET | /api/route-legs | List directional versioned route legs | [itx-03-listroutelegs.md](itx-03-listroutelegs.md) |
 | POST | /api/route-legs | Create directional versioned route leg with provenance | [itx-04-createrouteleg.md](itx-04-createrouteleg.md) |
 | POST | /api/route-legs/{id}/retire | Retire route leg version | [itx-05-retirerouteleg.md](itx-05-retirerouteleg.md) |
-| POST | /api/cruise-templates/{id}/versions | Create immutable cruise template version with stops and legs | [itx-06-createtemplateversion.md](itx-06-createtemplateversion.md) |
+| POST | /api/cruise-templates/{id}/versions | Create immutable cruise template version with stops and legs (CRUISE_MANAGER only; rejects RETIRED template) | [itx-06-createtemplateversion.md](itx-06-createtemplateversion.md) |
 | POST | /api/cruise-templates/{id}/materialize-preview | Preview materialized timeline from template, ship and departure | [itx-07-materializetemplatepreview.md](itx-07-materializetemplatepreview.md) |
 | GET | /api/cruises/{id}/itinerary | Get cruise stops, legs and feasibility evaluation | [itx-08-cruiseitinerary.md](itx-08-cruiseitinerary.md) |
 | POST | /api/cruises/{id}/itinerary/insert-stop-preview | Preview inserting stop B between A and C with KEEP and SHIFT options | [itx-09-insertstoppreview.md](itx-09-insertstoppreview.md) |
@@ -185,7 +185,7 @@
 | PUT | /api/cruises/{id}/costs/{costId}/actual | Update operational actual cost without mutating estimate | [be06-14-updateactualcost.md](be06-14-updateactualcost.md) |
 | GET | /api/cruises/{id}/usage-metrics | Get service usage utilization and financial snapshot metrics | [be06-15-usagemetrics.md](be06-15-usagemetrics.md) |
 | GET | /api/cruises/{id}/settlement-handoff | Get BE07 settlement handoff summary | [be06-16-settlementhandoff.md](be06-16-settlementhandoff.md) |
-| POST | /api/cruises/{id}/stops/{stopId}/actual-events | Record actual stop arrival/disembark/return/departure event | [be06-17-recordactualstopevent.md](be06-17-recordactualstopevent.md) |
+| POST | /api/cruises/{id}/stops/{stopId}/actual-events | Record actual stop arrival/disembark/return/departure event (assigned STAFF_MANAGER only; stop-type sequence enforced) | [be06-17-recordactualstopevent.md](be06-17-recordactualstopevent.md) |
 | GET | /api/cruises/{id}/actual-itinerary | List actual stop events for cruise | [be06-18-actualitinerary.md](be06-18-actualitinerary.md) |
 | GET | /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope | Get authorized offering scope assigned to POS device | [be06-19-setdeviceofferingscope.md](be06-19-setdeviceofferingscope.md) |
 | PUT | /api/ships/{shipId}/pos-devices/{deviceId}/offering-scope | Assign authorized offering scope to POS device | [be06-19-setdeviceofferingscope.md](be06-19-setdeviceofferingscope.md) |
@@ -347,10 +347,10 @@
 | PATCH | /api/ships/{id}/planning-speed | SC01-F: OPS sourced nominal cruising speed governance | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | POST | /api/itinerary/legs/preview | SC01-F: Read-only pre-save & draft earliest/recommended arrival preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 | GET | /api/cruises/{id}/operational-timeline | SC01-F: 3-layer approved/estimated/actual port timeline & activity warnings | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
-| POST | /api/cruises/{id}/timing-incidents | SC01-F: Record voyage timing incident (assigned STAFF_MANAGER / OPS) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
-| PATCH | /api/cruises/{id}/timing-incidents/{incidentId} | SC01-F: Update or resolve voyage timing incident | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
-| POST | /api/cruises/{id}/operational-estimates/preview | SC01-F: Read-only ETD/ETA projection & activity impact preview | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
-| POST | /api/cruises/{id}/operational-estimates | SC01-F: Staff-confirmed ETD/ETA commit (strict activity immutability) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/timing-incidents | SC01-F: Record voyage timing incident (assigned STAFF_MANAGER only) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| PATCH | /api/cruises/{id}/timing-incidents/{incidentId} | SC01-F: Update or resolve voyage timing incident (assigned STAFF_MANAGER only) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/operational-estimates/preview | SC01-F: Read-only ETD/ETA projection & activity impact preview (assigned STAFF_MANAGER only; requires open sync) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
+| POST | /api/cruises/{id}/operational-estimates | SC01-F: Staff-confirmed ETD/ETA commit (assigned STAFF_MANAGER only; strict activity immutability) | [SC01](SC01_STRUCTURED_CONDITIONS_AND_DISCOVERY.md) |
 
 ### FLEET-STANDARD-01 — Model Cabin Profiles & Versioned Ship Model Cutover (6 operations, total 321)
 | Method | Path | Sequence Diagram |
