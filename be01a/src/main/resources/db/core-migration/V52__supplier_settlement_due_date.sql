@@ -20,15 +20,20 @@ BEGIN
             RAISE EXCEPTION 'Draft or ready-for-review settlement cannot have a due_date' USING ERRCODE = '23514';
         END IF;
         IF NEW.status IN ('FINALIZED', 'PAID') THEN
+            IF NEW.finalized_at IS NULL OR NEW.finalized_by IS NULL THEN
+                RAISE EXCEPTION 'Finalized or paid settlement requires finalized_at and finalized_by' USING ERRCODE = '23514';
+            END IF;
             IF NEW.approved_amount_vnd = 0 AND NEW.due_date IS NOT NULL THEN
                 RAISE EXCEPTION 'Zero-obligation settlement must not have a due_date' USING ERRCODE = '23514';
             END IF;
             IF NEW.approved_amount_vnd > 0 THEN
+                IF NEW.status = 'PAID' THEN
+                    RAISE EXCEPTION 'Positive settlement cannot be inserted directly as PAID without payment ledger' USING ERRCODE = '23514';
+                END IF;
                 IF NEW.due_date IS NULL THEN
                     RAISE EXCEPTION 'Positive finalized settlement requires a due_date' USING ERRCODE = '23514';
                 END IF;
-                IF NEW.finalized_at IS NOT NULL
-                   AND NEW.due_date < (NEW.finalized_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN
+                IF NEW.due_date < (NEW.finalized_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN
                     RAISE EXCEPTION 'Settlement due_date cannot be before finalized_at VN date' USING ERRCODE = '23514';
                 END IF;
             END IF;
@@ -56,21 +61,34 @@ BEGIN
             IF OLD.status = 'FINALIZED' AND NEW.status NOT IN ('FINALIZED', 'PAID') THEN
                 RAISE EXCEPTION 'Finalized supplier settlement can only transition to PAID' USING ERRCODE = '23514';
             END IF;
+            IF OLD.status = 'FINALIZED' AND NEW.status = 'PAID' AND OLD.approved_amount_vnd > 0 THEN
+                IF COALESCE((SELECT sum(amount_vnd) FROM casms_core.supplier_settlement_payment WHERE settlement_id = OLD.id), 0)
+                   <> OLD.approved_amount_vnd THEN
+                    RAISE EXCEPTION 'Positive settlement can only transition to PAID when payment ledger equals approved_amount_vnd'
+                        USING ERRCODE = '23514';
+                END IF;
+            END IF;
         ELSE
             -- Pre-finalization states: DRAFT / READY_FOR_REVIEW
             IF NEW.status IN ('DRAFT', 'READY_FOR_REVIEW') AND NEW.due_date IS NOT NULL THEN
                 RAISE EXCEPTION 'Draft or ready-for-review settlement cannot have a due_date' USING ERRCODE = '23514';
             END IF;
             IF NEW.status IN ('FINALIZED', 'PAID') THEN
+                IF NEW.finalized_at IS NULL OR NEW.finalized_by IS NULL THEN
+                    RAISE EXCEPTION 'Finalized or paid settlement requires finalized_at and finalized_by' USING ERRCODE = '23514';
+                END IF;
                 IF NEW.approved_amount_vnd = 0 AND NEW.due_date IS NOT NULL THEN
                     RAISE EXCEPTION 'Zero-obligation settlement must not have a due_date' USING ERRCODE = '23514';
                 END IF;
                 IF NEW.approved_amount_vnd > 0 THEN
+                    IF NEW.status = 'PAID' THEN
+                        RAISE EXCEPTION 'Positive settlement cannot skip FINALIZED directly to PAID without payment ledger'
+                            USING ERRCODE = '23514';
+                    END IF;
                     IF NEW.due_date IS NULL THEN
                         RAISE EXCEPTION 'Positive finalized settlement requires a due_date' USING ERRCODE = '23514';
                     END IF;
-                    IF NEW.finalized_at IS NULL
-                       OR NEW.due_date < (NEW.finalized_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN
+                    IF NEW.due_date < (NEW.finalized_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date THEN
                         RAISE EXCEPTION 'Settlement due_date cannot be before finalized_at VN date' USING ERRCODE = '23514';
                     END IF;
                 END IF;

@@ -165,8 +165,8 @@ if [ "$LATEST_VERSION" -ge 47 ]; then check_migration_checksum 47 -1027431378; f
 if [ "$LATEST_VERSION" -ge 48 ]; then check_migration_checksum 48 467536327; fi
 if [ "$LATEST_VERSION" -ge 49 ]; then check_migration_checksum 49 997331537; fi
 if [ "$LATEST_VERSION" -ge 50 ]; then check_migration_checksum 50 477277486; fi
-if [ "$LATEST_VERSION" -ge 51 ]; then check_migration_checksum 51 -266935726; fi
-if [ "$LATEST_VERSION" -ge 52 ]; then check_migration_checksum 52 501282928; fi
+if [ "$LATEST_VERSION" -ge 51 ]; then check_migration_checksum 51 689198119; fi
+if [ "$LATEST_VERSION" -ge 52 ]; then check_migration_checksum 52 739898129; fi
 
 MATCHED_COUNT="$((LATEST_VERSION - 39))"
 echo "OK: Flyway B40+V41..V${LATEST_VERSION} history & checksums verified (${MATCHED_COUNT}/${MATCHED_COUNT})"

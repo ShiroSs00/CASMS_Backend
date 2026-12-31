@@ -159,7 +159,7 @@ class CommercialCatalog {
                                 AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible,
                     """ + refExistsSql + " AS is_referenced, "
                     + (isSupplierActor
-                        ? "(r.status = 'APPROVED' AND r.activation_mode = 'DIRECT' AND r.effective_to >= vn.today AND NOT " + refExistsSql + " AND " + activeContextSql + ")"
+                        ? "(r.status = 'APPROVED' AND r.activation_mode = 'DIRECT' AND r.superseded_at IS NULL AND r.effective_to >= vn.today AND NOT " + refExistsSql + " AND " + activeContextSql + ")"
                         : "false") + " AS can_edit_in_place, "
                     + (isSupplierActor
                         ? "(r.status = 'APPROVED' AND r.superseded_at IS NULL AND r.effective_to >= vn.today AND " + activeContextSql + ")"
@@ -180,7 +180,7 @@ class CommercialCatalog {
                     AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible,
                 """ + refExistsSql + " AS is_referenced, "
                 + (isSupplierActor
-                    ? "(r.status = 'APPROVED' AND r.activation_mode = 'DIRECT' AND r.effective_to >= vn.today AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE' AND c.valid_to >= vn.today AND NOT " + refExistsSql + ")"
+                    ? "(r.status = 'APPROVED' AND r.activation_mode = 'DIRECT' AND r.superseded_at IS NULL AND r.effective_to >= vn.today AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE' AND c.valid_to >= vn.today AND NOT " + refExistsSql + ")"
                     : "false") + " AS can_edit_in_place, "
                 + (isSupplierActor
                     ? "(r.status = 'APPROVED' AND r.superseded_at IS NULL AND r.effective_to >= vn.today AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE' AND c.valid_to >= vn.today)"
@@ -290,6 +290,13 @@ class CommercialCatalog {
         }
         time.requireUnexpired(body.effectiveTo(), today);
 
+        // Already superseded rate is strictly immutable (never allow in-place edit or second cutoff)
+        if (record.get("superseded_at") != null) {
+            throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                    "This rate has already been superseded; edit the active successor rate instead.",
+                    overlappingApprovedRates(offeringId, rateId, body.effectiveFrom(), body.effectiveTo()));
+        }
+
         int cruiseRefs = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.cruise_offering WHERE rate_id = ?", Integer.class, rateId);
         int bookingRefs = store.jdbc.queryForObject(
@@ -298,6 +305,34 @@ class CommercialCatalog {
         boolean unreferencedDirect = !isReferenced && "DIRECT".equals(record.get("activation_mode"));
 
         if (unreferencedDirect) {
+            // If this DIRECT rate is the active successor of a superseded predecessor, in-place edit
+            // MUST preserve continuous coverage of the predecessor's superseded window (no silent gap).
+            UUID predecessorId = (UUID) record.get("predecessor_rate_id");
+            if (predecessorId != null) {
+                var predRows = store.jdbc.queryForList("""
+                        SELECT id, status, effective_from, effective_to, original_effective_to, superseded_at
+                        FROM casms_core.contract_offering
+                        WHERE id = ? AND contract_id = ? AND supplier_id = ?
+                        """, predecessorId, contract, supplier);
+                if (!predRows.isEmpty() && predRows.getFirst().get("superseded_at") != null) {
+                    var pred = predRows.getFirst();
+                    LocalDate reqStart = "APPROVED".equals(pred.get("status"))
+                            ? time.date(pred, "effective_to").plusDays(1)
+                            : time.date(pred, "effective_from");
+                    LocalDate reqEnd = "APPROVED".equals(pred.get("status"))
+                            ? time.date(pred, "original_effective_to")
+                            : time.date(pred, "effective_to");
+                    if (body.effectiveFrom().isAfter(reqStart) || body.effectiveTo().isBefore(reqEnd)) {
+                        throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                                "Successor rate must maintain continuous coverage of superseded window ("
+                                        + reqStart + ".." + reqEnd + ") without leaving a gap.",
+                                List.of(new IamRuleViolationException.OperationalBlocker(
+                                        "RATE", predecessorId, reqStart + ".." + reqEnd, "CONTRACT_OFFERING",
+                                        String.valueOf(pred.get("status")),
+                                        "Predecessor supersession requires continuous coverage " + reqStart + ".." + reqEnd)));
+                    }
+                }
+            }
             var overlaps = overlappingApprovedRates(offeringId, rateId, body.effectiveFrom(), body.effectiveTo());
             if (!overlaps.isEmpty()) {
                 throw new IamRuleViolationException(CONFLICT, "RATE_DATE_OVERLAP",
@@ -522,7 +557,8 @@ class CommercialCatalog {
         out.put("eligible", approved && !today.isBefore(from) && !today.isAfter(to));
         out.put("edit_mode", editMode);
         out.put("is_referenced", isReferenced);
-        out.put("can_edit_in_place", approved && "DIRECT".equals(row.get("activation_mode")) && !isReferenced && !to.isBefore(today));
+        out.put("can_edit_in_place", approved && "DIRECT".equals(row.get("activation_mode"))
+                && row.get("superseded_at") == null && !isReferenced && !to.isBefore(today));
         out.put("can_supersede", approved && row.get("superseded_at") == null && !to.isBefore(today) && canSupersede);
         return out;
     }
@@ -568,6 +604,24 @@ class CommercialCatalog {
                 if (!blockers.isEmpty()) {
                     throw new IamRuleViolationException(CONFLICT, "OPERATIONAL_BLOCKER",
                             "Cannot retire commercial rate committed on APPROVED or IN_PROGRESS cruises", blockers);
+                }
+                UUID predecessorId = (UUID) record.get("predecessor_rate_id");
+                if (predecessorId != null) {
+                    var predRows = store.jdbc.queryForList("""
+                            SELECT id, status, effective_from, effective_to, original_effective_to, superseded_at
+                            FROM casms_core.contract_offering
+                            WHERE id = ? AND contract_id = ? AND supplier_id = ?
+                            """, predecessorId, contract, supplier);
+                    if (!predRows.isEmpty() && predRows.getFirst().get("superseded_at") != null) {
+                        var pred = predRows.getFirst();
+                        throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                                "Cannot retire an active successor rate that preserves coverage of a superseded predecessor rate.",
+                                List.of(new IamRuleViolationException.OperationalBlocker(
+                                        "RATE", predecessorId,
+                                        pred.get("effective_from") + ".." + pred.get("effective_to"),
+                                        "CONTRACT_OFFERING", String.valueOf(pred.get("status")),
+                                        "Active successor required to preserve superseded rate coverage")));
+                    }
                 }
             }
             store.changed(store.jdbc.update("""
@@ -641,7 +695,7 @@ class CommercialCatalog {
         requireProposable(contract, time.today());
         final UUID supplierId = supplier;
         String teamCode = (previous != null)
-                ? code(body.code())
+                ? ((body.code() == null || body.code().isBlank()) ? (String) previous.get("code") : code(body.code()))
                 : resolveOrGenerateCode(body.code(), "TEAM", cand -> {
                     Integer cnt = store.jdbc.queryForObject(
                             "SELECT count(*) FROM casms_core.supplier_team WHERE supplier_id = ? AND code = ?",

@@ -58,9 +58,9 @@ final class ReportingSettlementDtos {
                                       int page, int size, List<FinanceReconciliationItem> items) {}
 
     // --- BE07-06 & BE-SETTLE-01: Supplier Settlement ---
-    record SettlementFinalizeRequest(Long revision, LocalDate dueDate) {
+    record SettlementFinalizeRequest(Long revision, String dueDate) {
         SettlementFinalizeRequest(Long revision) {
-            this(revision, null);
+            this(revision, (String) null);
         }
     }
     record SettlementPaymentRequest(UUID clientPaymentId, Long amountVnd, LocalDate paymentDate,

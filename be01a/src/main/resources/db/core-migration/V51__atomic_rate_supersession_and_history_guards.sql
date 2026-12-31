@@ -55,11 +55,15 @@ BEGIN
                 RAISE EXCEPTION 'Direct rate requires active supplier, active contract, active offering and unexpired dates' USING ERRCODE = '23514';
             END IF;
             IF NEW.predecessor_rate_id IS NOT NULL THEN
+                IF NEW.predecessor_rate_id = NEW.id THEN
+                    RAISE EXCEPTION 'Rate cannot reference itself as predecessor' USING ERRCODE = '23514';
+                END IF;
                 IF NEW.effective_from <= today THEN
                     RAISE EXCEPTION 'Successor rate must start from tomorrow VN or later' USING ERRCODE = '23514';
                 END IF;
                 IF NOT EXISTS (SELECT 1 FROM casms_core.contract_offering p
                     WHERE p.id = NEW.predecessor_rate_id
+                      AND p.contract_id = NEW.contract_id
                       AND p.supplier_id = NEW.supplier_id
                       AND p.offering_id = NEW.offering_id) THEN
                     RAISE EXCEPTION 'Invalid predecessor rate reference' USING ERRCODE = '23514';
@@ -84,12 +88,18 @@ BEGIN
         RAISE EXCEPTION 'Rate activation_mode is immutable' USING ERRCODE = '23514';
     END IF;
 
-    -- Once superseded, audit fields are strictly immutable
-    IF OLD.superseded_at IS NOT NULL AND (
-        NEW.original_effective_to IS DISTINCT FROM OLD.original_effective_to
-        OR NEW.superseded_at IS DISTINCT FROM OLD.superseded_at
-        OR NEW.superseded_by IS DISTINCT FROM OLD.superseded_by) THEN
-        RAISE EXCEPTION 'Rate supersession audit is immutable' USING ERRCODE = '23514';
+    -- Once superseded, audit fields and historical content are strictly immutable
+    IF OLD.superseded_at IS NOT NULL THEN
+        IF ROW(NEW.id, NEW.contract_id, NEW.supplier_id, NEW.offering_id, NEW.price_vnd,
+               NEW.commission_rate, NEW.effective_from, NEW.effective_to, NEW.proposed_by, NEW.proposed_at,
+               NEW.direct_activated_by, NEW.direct_activated_at, NEW.approved_by, NEW.approved_at,
+               NEW.predecessor_rate_id, NEW.original_effective_to, NEW.superseded_at, NEW.superseded_by)
+            IS DISTINCT FROM ROW(OLD.id, OLD.contract_id, OLD.supplier_id, OLD.offering_id, OLD.price_vnd,
+               OLD.commission_rate, OLD.effective_from, OLD.effective_to, OLD.proposed_by, OLD.proposed_at,
+               OLD.direct_activated_by, OLD.direct_activated_at, OLD.approved_by, OLD.approved_at,
+               OLD.predecessor_rate_id, OLD.original_effective_to, OLD.superseded_at, OLD.superseded_by) THEN
+            RAISE EXCEPTION 'Superseded rate content and audit fields are immutable' USING ERRCODE = '23514';
+        END IF;
     END IF;
 
     -- Narrow atomic tail supersession cutoff: APPROVED -> APPROVED, shortening effective_to ONLY
@@ -164,8 +174,9 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- Direct rate in-place edit: allowed ONLY while unreferenced by cruise_offering or booking_offering_snapshot
-    IF OLD.activation_mode = 'DIRECT' AND OLD.status = 'APPROVED' AND NEW.status = 'APPROVED' THEN
+    -- Direct rate in-place edit: allowed ONLY while unreferenced and NOT already superseded
+    IF OLD.activation_mode = 'DIRECT' AND OLD.status = 'APPROVED' AND NEW.status = 'APPROVED'
+       AND OLD.superseded_at IS NULL THEN
         IF ROW(NEW.id, NEW.contract_id, NEW.supplier_id, NEW.offering_id, NEW.proposed_by, NEW.proposed_at,
                NEW.direct_activated_by, NEW.direct_activated_at, NEW.approved_by, NEW.approved_at,
                NEW.predecessor_rate_id, NEW.original_effective_to, NEW.superseded_at, NEW.superseded_by)
@@ -245,36 +256,130 @@ CREATE OR REPLACE FUNCTION casms_core.guard_rate_supersession_commit() RETURNS t
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'casms_core'
     AS $$
+DECLARE
+    pred_id uuid;
+    pred_row RECORD;
+    req_start date;
+    req_end date;
+    covered boolean;
 BEGIN
-    IF NEW.status = 'APPROVED' AND NEW.superseded_at IS NOT NULL THEN
-        IF NOT EXISTS (
-            SELECT 1 FROM casms_core.contract_offering succ
-            WHERE succ.predecessor_rate_id = NEW.id
-              AND succ.offering_id = NEW.offering_id
-              AND succ.supplier_id = NEW.supplier_id
-              AND succ.status = 'APPROVED'
-              AND succ.activation_mode = 'DIRECT'
-              AND succ.effective_from = NEW.effective_to + 1
-              AND succ.effective_to >= NEW.original_effective_to
-        ) THEN
-            RAISE EXCEPTION 'Atomic rate supersession requires a contiguous DIRECT successor covering through original_effective_to'
-                USING ERRCODE = '23514';
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.superseded_at IS NOT NULL THEN
+            RAISE EXCEPTION 'Superseded rate history cannot be deleted' USING ERRCODE = '23514';
         END IF;
-    ELSIF NEW.status = 'RETIRED' AND NEW.superseded_at IS NOT NULL THEN
-        IF NOT EXISTS (
-            SELECT 1 FROM casms_core.contract_offering succ
-            WHERE succ.predecessor_rate_id = NEW.id
-              AND succ.offering_id = NEW.offering_id
-              AND succ.supplier_id = NEW.supplier_id
-              AND succ.status = 'APPROVED'
-              AND succ.activation_mode = 'DIRECT'
-              AND succ.effective_from <= NEW.effective_from
-              AND succ.effective_to >= NEW.effective_to
-        ) THEN
-            RAISE EXCEPTION 'Atomic future legacy rate replacement requires a covering DIRECT successor'
+        IF OLD.predecessor_rate_id IS NULL THEN
+            RETURN NULL;
+        END IF;
+        pred_id := OLD.predecessor_rate_id;
+    ELSE
+        IF NEW.superseded_at IS NULL AND OLD.predecessor_rate_id IS NULL THEN
+            RETURN NULL;
+        END IF;
+        pred_id := NULL;
+    END IF;
+
+    -- 1. If the updated row itself is superseded, verify its own contiguous same-contract successor chain
+    IF TG_OP = 'UPDATE' AND NEW.superseded_at IS NOT NULL THEN
+        IF NEW.status = 'APPROVED' THEN
+            req_start := NEW.effective_to + 1;
+            req_end := NEW.original_effective_to;
+        ELSIF NEW.status = 'RETIRED' THEN
+            req_start := NEW.effective_from;
+            req_end := NEW.effective_to;
+        ELSE
+            RAISE EXCEPTION 'Superseded rate must remain APPROVED or RETIRED' USING ERRCODE = '23514';
+        END IF;
+
+        WITH RECURSIVE chain AS (
+            SELECT s.id, s.effective_from, s.effective_to, s.superseded_at, 1 AS depth
+            FROM casms_core.contract_offering s
+            WHERE s.predecessor_rate_id = NEW.id
+              AND s.contract_id = NEW.contract_id
+              AND s.supplier_id = NEW.supplier_id
+              AND s.offering_id = NEW.offering_id
+              AND s.status = 'APPROVED'
+              AND s.activation_mode = 'DIRECT'
+              AND s.effective_from <= req_start
+              AND s.effective_to >= req_start
+            UNION ALL
+            SELECT nxt.id, nxt.effective_from, nxt.effective_to, nxt.superseded_at, c.depth + 1
+            FROM chain c
+            JOIN casms_core.contract_offering nxt
+              ON nxt.predecessor_rate_id = c.id
+             AND nxt.contract_id = NEW.contract_id
+             AND nxt.supplier_id = NEW.supplier_id
+             AND nxt.offering_id = NEW.offering_id
+             AND nxt.status = 'APPROVED'
+             AND nxt.activation_mode = 'DIRECT'
+             AND nxt.effective_from = c.effective_to + 1
+            WHERE c.superseded_at IS NOT NULL
+              AND c.depth < 32
+        )
+        SELECT EXISTS (SELECT 1 FROM chain WHERE effective_to >= req_end) INTO covered;
+
+        IF NOT covered THEN
+            RAISE EXCEPTION 'Atomic rate supersession requires a contiguous same-contract DIRECT successor chain covering through original_effective_to'
                 USING ERRCODE = '23514';
         END IF;
     END IF;
+
+    -- 2. If this row is a successor of a superseded predecessor (on UPDATE or DELETE), re-verify predecessor coverage
+    IF TG_OP = 'UPDATE' AND OLD.predecessor_rate_id IS NOT NULL THEN
+        pred_id := OLD.predecessor_rate_id;
+    END IF;
+
+    IF pred_id IS NOT NULL THEN
+        SELECT id, contract_id, supplier_id, offering_id, status, effective_from, effective_to,
+               original_effective_to, superseded_at
+          INTO pred_row
+          FROM casms_core.contract_offering
+         WHERE id = pred_id;
+
+        IF FOUND AND pred_row.superseded_at IS NOT NULL THEN
+            IF pred_row.status = 'APPROVED' THEN
+                req_start := pred_row.effective_to + 1;
+                req_end := pred_row.original_effective_to;
+            ELSIF pred_row.status = 'RETIRED' THEN
+                req_start := pred_row.effective_from;
+                req_end := pred_row.effective_to;
+            ELSE
+                RAISE EXCEPTION 'Superseded predecessor rate is in invalid status' USING ERRCODE = '23514';
+            END IF;
+
+            WITH RECURSIVE chain AS (
+                SELECT s.id, s.effective_from, s.effective_to, s.superseded_at, 1 AS depth
+                FROM casms_core.contract_offering s
+                WHERE s.predecessor_rate_id = pred_row.id
+                  AND s.contract_id = pred_row.contract_id
+                  AND s.supplier_id = pred_row.supplier_id
+                  AND s.offering_id = pred_row.offering_id
+                  AND s.status = 'APPROVED'
+                  AND s.activation_mode = 'DIRECT'
+                  AND s.effective_from <= req_start
+                  AND s.effective_to >= req_start
+                UNION ALL
+                SELECT nxt.id, nxt.effective_from, nxt.effective_to, nxt.superseded_at, c.depth + 1
+                FROM chain c
+                JOIN casms_core.contract_offering nxt
+                  ON nxt.predecessor_rate_id = c.id
+                 AND nxt.contract_id = pred_row.contract_id
+                 AND nxt.supplier_id = pred_row.supplier_id
+                 AND nxt.offering_id = pred_row.offering_id
+                 AND nxt.status = 'APPROVED'
+                 AND nxt.activation_mode = 'DIRECT'
+                 AND nxt.effective_from = c.effective_to + 1
+                WHERE c.superseded_at IS NOT NULL
+                  AND c.depth < 32
+            )
+            SELECT EXISTS (SELECT 1 FROM chain WHERE effective_to >= req_end) INTO covered;
+
+            IF NOT covered THEN
+                RAISE EXCEPTION 'Successor rate cannot be modified, retired, or deleted in a way that breaks superseded predecessor coverage'
+                    USING ERRCODE = '23514';
+            END IF;
+        END IF;
+    END IF;
+
     RETURN NULL;
 END;
 $$;
@@ -282,8 +387,7 @@ $$;
 DROP TRIGGER IF EXISTS contract_offering_supersession_commit_guard ON casms_core.contract_offering;
 
 CREATE CONSTRAINT TRIGGER contract_offering_supersession_commit_guard
-    AFTER UPDATE ON casms_core.contract_offering
+    AFTER UPDATE OR DELETE ON casms_core.contract_offering
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW
-    WHEN (NEW.superseded_at IS NOT NULL AND OLD.superseded_at IS NULL)
     EXECUTE FUNCTION casms_core.guard_rate_supersession_commit();

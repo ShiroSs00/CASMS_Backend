@@ -471,7 +471,25 @@ class ReportingSettlementService {
         if (approved < 0) throw error(CONFLICT);
         Instant now = clock.now();
         LocalDate todayVn = now.atZone(VN_ZONE).toLocalDate();
-        LocalDate dueDate = req.dueDate();
+        String rawDue = req.dueDate();
+        LocalDate dueDate = null;
+        if (rawDue != null) {
+            String trimmedDue = rawDue.trim();
+            if (trimmedDue.isEmpty()) {
+                dueDate = null;
+            } else {
+                if (!trimmedDue.matches("^\\d{4}-\\d{2}-\\d{2}$")) {
+                    throw CatalogStore.error(BAD_REQUEST, "SETTLEMENT_DUE_DATE_INVALID", "dueDate",
+                            "Payment due date must use strict YYYY-MM-DD format.");
+                }
+                try {
+                    dueDate = LocalDate.parse(trimmedDue);
+                } catch (java.time.format.DateTimeParseException ex) {
+                    throw CatalogStore.error(BAD_REQUEST, "SETTLEMENT_DUE_DATE_INVALID", "dueDate",
+                            "Payment due date is not a valid calendar date (YYYY-MM-DD).");
+                }
+            }
+        }
         if (approved > 0L) {
             if (dueDate == null) {
                 throw CatalogStore.error(BAD_REQUEST, "SETTLEMENT_DUE_DATE_REQUIRED", "dueDate",
