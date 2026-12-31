@@ -110,9 +110,11 @@ cat > "${MOCK_BIN}/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 url="${!#}"
-spec="${MOCK_HOST_CURL_FORECAST:-200:{\"hourly\":{\"wind_gusts_10m\":[10]}}}"
+default_fc='200:{"hourly":{"time":["2027-01-01T00:00"],"wind_gusts_10m":[10.0],"precipitation":[0.0]}}'
+default_mr='200:{"hourly":{"time":["2027-01-01T00:00"],"wave_height":[0.5]}}'
+spec="${MOCK_HOST_CURL_FORECAST:-${default_fc}}"
 if printf '%s' "${url}" | grep -q 'marine-api'; then
-  spec="${MOCK_HOST_CURL_MARINE:-200:{\"hourly\":{\"wave_height\":[0.5]}}}"
+  spec="${MOCK_HOST_CURL_MARINE:-${default_mr}}"
 fi
 if [ "${spec}" = "TIMEOUT" ]; then
   exit 28
@@ -173,9 +175,11 @@ case "${cmd}" in
         ;;
       curl)
         url="${!#}"
-        spec="${MOCK_CONTAINER_CURL_FORECAST:-200:{\"hourly\":{\"wind_gusts_10m\":[10]}}}"
+        default_fc='200:{"hourly":{"time":["2027-01-01T00:00"],"wind_gusts_10m":[10.0],"precipitation":[0.0]}}'
+        default_mr='200:{"hourly":{"time":["2027-01-01T00:00"],"wave_height":[0.5]}}'
+        spec="${MOCK_CONTAINER_CURL_FORECAST:-${default_fc}}"
         if printf '%s' "${url}" | grep -q 'marine-api'; then
-          spec="${MOCK_CONTAINER_CURL_MARINE:-200:{\"hourly\":{\"wave_height\":[0.5]}}}"
+          spec="${MOCK_CONTAINER_CURL_MARINE:-${default_mr}}"
         fi
         if [ "${spec}" = "TIMEOUT" ]; then
           exit 28
@@ -396,7 +400,14 @@ grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02A_provid
 run_case "W02B_provider_timeout" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_FORECAST="TIMEOUT"
 grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02B_provider_timeout/output.log"
 run_case "W02C_provider_200_non_json" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE="200:<html>proxy error</html>"
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=INVALID_PAYLOAD PAYLOAD_OK=false$' "${WORK_DIR}/W02C_provider_200_non_json/output.log"
 grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02C_provider_200_non_json/output.log"
+run_case "W02D_provider_200_missing_time" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE='200:{"hourly":{"wave_height":[0.5]}}'
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=INVALID_PAYLOAD PAYLOAD_OK=false$' "${WORK_DIR}/W02D_provider_200_missing_time/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02D_provider_200_missing_time/output.log"
+run_case "W02E_provider_200_null_values" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE='200:{"hourly":{"time":["2027-01-01T00:00"],"wave_height":[null]}}'
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=VALID_EMPTY_VALUES PAYLOAD_OK=false$' "${WORK_DIR}/W02E_provider_200_null_values/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02E_provider_200_null_values/output.log"
 
 # W03: Host reachable 200 but container probe unavailable -> HOST_ONLY & RUNTIME_NOT_VERIFIED (never PASS!)
 run_case "W03_host_only_not_container" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_HAS_CURL=0
@@ -431,14 +442,28 @@ run_case "W08B_invalid_interval_config" "${AUDIT_SCRIPT}" 0 "${BAD_IV_INSPECT}" 
 grep -q '^WEATHER_CONFIG_VALID=false$' "${WORK_DIR}/W08B_invalid_interval_config/output.log"
 grep -q '^WEATHER_RUNTIME_STATUS=RUNTIME_NOT_VERIFIED$' "${WORK_DIR}/W08B_invalid_interval_config/output.log"
 
-# W09 & W10: Valid fresh automated scheduler data + container probe 200 JSON -> WEATHER_RUNTIME_PASS & zero secret leaks
-run_case "W09_scheduler_fresh_pass" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|4|4|0|0"
-grep -q '^OPEN_METEO_PROBE_SOURCE=CONTAINER$' "${WORK_DIR}/W09_scheduler_fresh_pass/output.log"
-grep -q '^WEATHER_RUNTIME_STATUS=WEATHER_RUNTIME_PASS$' "${WORK_DIR}/W09_scheduler_fresh_pass/output.log"
-if grep -Eq 'supersecret_pw|supersecret_jwt|supersecret_sepay|supersecret_smtp|jdbc:postgresql://' "${WORK_DIR}/W09_scheduler_fresh_pass/output.log"; then
+# W09A: Partial stop coverage (1/4 stops) -> scheduler active, coverage PARTIAL (never misreported as FULL)
+run_case "W09A_partial_stop_coverage" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|1|1|0|0"
+grep -q '^WEATHER_SCHEDULER_ACTIVE=true WEATHER_STOP_COVERAGE=1/4 WEATHER_COVERAGE_STATUS=PARTIAL$' "${WORK_DIR}/W09A_partial_stop_coverage/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=WEATHER_RUNTIME_PASS$' "${WORK_DIR}/W09A_partial_stop_coverage/output.log"
+
+# W09B & W10: Full stop coverage (4/4 stops) + operational-time SQL parity + SSM 24KB stdout safety + zero secret leaks
+run_case "W09B_full_stop_coverage" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|4|4|0|0"
+grep -q '^OPEN_METEO_PROBE_SOURCE=CONTAINER$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=VALID_DATA PAYLOAD_OK=true$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^OPEN_METEO_FORECAST_HTTP=200 PAYLOAD_STATUS=VALID_DATA PAYLOAD_OK=true$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^WEATHER_SCHEDULER_ACTIVE=true WEATHER_STOP_COVERAGE=4/4 WEATHER_COVERAGE_STATUS=FULL$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=WEATHER_RUNTIME_PASS$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+OUT_BYTES="$(wc -c < "${WORK_DIR}/W09B_full_stop_coverage/output.log")"
+test "${OUT_BYTES}" -lt 20000
+grep -q 'actual_stop_event' "${AUDIT_SCRIPT}"
+grep -q 'operational_stop_estimate' "${AUDIT_SCRIPT}"
+grep -q 'eff_arrival_at' "${AUDIT_SCRIPT}"
+grep -q 'eff_departure_at' "${AUDIT_SCRIPT}"
+if grep -Eq 'supersecret_pw|supersecret_jwt|supersecret_sepay|supersecret_smtp|jdbc:postgresql://' "${WORK_DIR}/W09B_full_stop_coverage/output.log"; then
   echo "FAIL [W10_no_secrets_leaked]: secret or JDBC URL leaked in weather audit output" >&2
   exit 1
 fi
-echo "PASS [W10_no_secrets_leaked]"
+echo "PASS [W10_no_secrets_leaked_and_ssm_stdout_safety]"
 
-echo "=== ALL FLEET BACKUP & AUDIT CONTRACT TESTS PASSED (25/25) ==="
+echo "=== ALL FLEET BACKUP & AUDIT CONTRACT TESTS PASSED (28/28) ==="

@@ -3,15 +3,15 @@
 ## 1. Release Provenance
 - **PR:** `ShiroSs00/CASMS_Backend#164` (`feat/weather-runtime-readonly-audit`)
 - **SSM Document:** `infra/aws-ssm/CASMS-FleetReadOnlyAudit.json`
-- **Official SHA-256:** `327ed26f49b3676b96e43b6b18ef0cba13715ca51e751cfcb9e8ca047816a3bb`
-- **Shell Contract Regression:** `scripts/test-fleet-backup-audit.sh` — **25/25 PASS** (12 Fleet/Backup + 14 Weather Verdict & Secret-Leak checks)
+- **Official SHA-256:** `a0301f1110bf561b8cded3f10c01848661444f62cd44c15f4c4218d84af96c3e`
+- **Shell Contract Regression:** `scripts/test-fleet-backup-audit.sh` — **28/28 PASS** (12 Fleet/Backup + 17 Weather Verdict, JSON Schema, Coverage & Secret-Leak checks)
 - **GitHub Actions CI:** Mandatory PR #164 CI run verified after final push (see PR #164 final summary).
 
 ## 2. One-Time AWS Owner SSM Update (After PR #164 Merge)
 `CASMS-GitHub-DemoOps-Role` does not hold `ssm:UpdateDocument` / `ssm:UpdateDocumentDefaultVersion`. After PR #164 is merged to `main`, AWS Owner runs:
 
 ```bash
-# 1. Verify exact SHA-256 matches 327ed26f49b3676b96e43b6b18ef0cba13715ca51e751cfcb9e8ca047816a3bb
+# 1. Verify exact SHA-256 matches a0301f1110bf561b8cded3f10c01848661444f62cd44c15f4c4218d84af96c3e
 sha256sum infra/aws-ssm/CASMS-FleetReadOnlyAudit.json
 
 # 2. Publish new version of CASMS-FleetReadOnlyAudit

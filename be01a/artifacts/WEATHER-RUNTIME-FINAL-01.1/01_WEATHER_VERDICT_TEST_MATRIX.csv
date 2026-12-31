@@ -2,7 +2,9 @@ case_id,scenario,config_valid,monitor_enabled,open_meteo_enabled,probe_source,pr
 W01_monitor_disabled,Monitor disabled (default unset/false),true,false,false,CONTAINER,200_JSON,2|4|0|4|4|0|0,MONITOR_DISABLED,PASS
 W02A_provider_503,Provider Marine HTTP 503,true,true,true,CONTAINER,503_ERROR,2|4|0|4|4|0|0,PROVIDER_UNAVAILABLE,PASS
 W02B_provider_timeout,Provider Forecast curl timeout (exit 28),true,true,true,CONTAINER,TIMEOUT,2|4|0|4|4|0|0,PROVIDER_UNAVAILABLE,PASS
-W02C_provider_200_non_json,Provider HTTP 200 HTML error page (no hourly JSON),true,true,true,CONTAINER,200_NON_JSON,2|4|0|4|4|0|0,PROVIDER_UNAVAILABLE,PASS
+W02C_provider_200_non_json,Provider HTTP 200 HTML error page (INVALID_PAYLOAD),true,true,true,CONTAINER,200_NON_JSON,2|4|0|4|4|0|0,PROVIDER_UNAVAILABLE,PASS
+W02D_provider_200_missing_time,Provider HTTP 200 JSON missing hourly.time (INVALID_PAYLOAD),true,true,true,CONTAINER,200_MISSING_TIME,2|4|0|4|4|0|0,PROVIDER_UNAVAILABLE,PASS
+W02E_provider_200_null_values,Provider HTTP 200 JSON all-null wave_height (VALID_EMPTY_VALUES),true,true,true,CONTAINER,200_ALL_NULL,2|4|0|4|4|0|0,PROVIDER_UNAVAILABLE,PASS
 W03_host_only_not_container,EC2 host curl 200 but container lacks curl,true,true,true,HOST_ONLY,HOST_200_JSON,2|4|0|4|4|0|0,RUNTIME_NOT_VERIFIED,PASS
 W04_no_eligible_cruises,Zero eligible cruises in 7-day horizon,true,true,true,CONTAINER,200_JSON,0|0|0|0|0|0|0,NO_ELIGIBLE_CRUISES,PASS
 W05_historical_stale_only,12 stale historical auto rows and 0 fresh rows,true,true,true,CONTAINER,200_JSON,2|4|0|0|0|0|12,SCHEDULER_NOT_VERIFIED,PASS
@@ -11,5 +13,6 @@ W07A_sql_error,PostgreSQL weather telemetry query error,true,true,true,CONTAINER
 W07B_sql_malformed,Malformed telemetry row (no 0|0|0 fallback),true,true,true,CONTAINER,200_JSON,MALFORMED,RUNTIME_NOT_VERIFIED,PASS
 W08A_invalid_bool_config,Invalid boolean CASMS_WEATHER_MONITOR_ENABLED=maybe,false,INVALID,true,CONTAINER,200_JSON,2|4|0|4|4|0|0,RUNTIME_NOT_VERIFIED,PASS
 W08B_invalid_interval_config,Invalid interval CASMS_WEATHER_MONITOR_INTERVAL_MS=abc,false,true,true,CONTAINER,200_JSON,2|4|0|4|4|0|0,RUNTIME_NOT_VERIFIED,PASS
-W09_scheduler_fresh_pass,Monitor+Open-Meteo ON + container 200 JSON + fresh auto AVAILABLE refs,true,true,true,CONTAINER,200_JSON,2|4|0|4|4|0|0,WEATHER_RUNTIME_PASS,PASS
+W09A_partial_stop_coverage,Monitor+Open-Meteo ON + container 200 VALID_DATA + 1/4 stops covered (PARTIAL),true,true,true,CONTAINER,200_JSON_VALID_DATA,2|4|0|1|1|0|0,WEATHER_RUNTIME_PASS (COVERAGE=PARTIAL),PASS
+W09B_full_stop_coverage,Monitor+Open-Meteo ON + container 200 VALID_DATA + 4/4 stops covered (FULL) + <20KB stdout,true,true,true,CONTAINER,200_JSON_VALID_DATA,2|4|0|4|4|0|0,WEATHER_RUNTIME_PASS (COVERAGE=FULL),PASS
 W10_no_secrets_leaked,DDL/JWT/SePay/SMTP secrets present in container env,true,true,true,CONTAINER,200_JSON,2|4|0|4|4|0|0,ZERO_SECRETS_IN_STDOUT,PASS
