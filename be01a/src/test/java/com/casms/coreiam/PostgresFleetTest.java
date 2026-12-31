@@ -452,9 +452,9 @@ class PostgresFleetTest {
                 "select exists (select 1 from public.flyway_schema_history where success and type = 'SQL_BASELINE' and version = '40')",
                 Boolean.class));
         if (isBaselineLineage) {
-            assertThat(successCount).isGreaterThanOrEqualTo(11);
+            assertThat(successCount).isGreaterThanOrEqualTo(13);
         } else {
-            assertThat(successCount).isEqualTo(50);
+            assertThat(successCount).isEqualTo(52);
         }
         flyway.validate();
         assertThat(flyway.migrate().migrationsExecuted).isZero();
