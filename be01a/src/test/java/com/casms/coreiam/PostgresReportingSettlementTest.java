@@ -376,7 +376,7 @@ class PostgresReportingSettlementTest {
         String stlId = supASettlement.path("id").asText();
 
         var finalized = expect("POST", "/api/internal/finance/settlements/" + stlId + "/finalize", finance,
-                Map.of("revision", supASettlement.path("revision").asLong()), 200);
+                Map.of("revision", supASettlement.path("revision").asLong(), "dueDate", "2027-07-31"), 200);
         assertThat(finalized.path("status").asText()).isEqualTo("FINALIZED");
 
         // SQL Immutability Guard on finalized settlement

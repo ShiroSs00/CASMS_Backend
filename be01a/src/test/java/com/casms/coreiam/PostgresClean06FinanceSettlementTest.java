@@ -407,7 +407,7 @@ class PostgresClean06FinanceSettlementTest {
         rev = adjOk.path("revision").asLong();
 
         JsonNode finStl = expect("POST", "/api/internal/finance/settlements/" + commStlId + "/finalize", g.fin1(),
-                Map.of("revision", rev), 200);
+                Map.of("revision", rev, "dueDate", LocalDate.now(VN).plusDays(15).toString()), 200);
         assertThat(finStl.path("status").asText()).isEqualTo("FINALIZED");
         rev = finStl.path("revision").asLong();
 
@@ -541,7 +541,8 @@ class PostgresClean06FinanceSettlementTest {
                 "SELECT id FROM casms_core.supplier_settlement WHERE cruise_id = ? AND settlement_type = 'CREW_RENTAL'",
                 UUID.class, g.cruiseId());
         long rev = jdbc.queryForObject("SELECT revision FROM casms_core.supplier_settlement WHERE id = ?", Long.class, crewStlId);
-        expect("POST", "/api/internal/finance/settlements/" + crewStlId + "/finalize", g.fin1(), Map.of("revision", rev), 200);
+        expect("POST", "/api/internal/finance/settlements/" + crewStlId + "/finalize", g.fin1(),
+                Map.of("revision", rev, "dueDate", LocalDate.now(VN).plusDays(15).toString()), 200);
 
         LocalDate today = LocalDate.now(VN);
         CountDownLatch payGate = new CountDownLatch(1);

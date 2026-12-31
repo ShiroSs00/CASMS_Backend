@@ -138,7 +138,16 @@ class CommercialCatalog {
         }
         store.row(CONTRACT, contract, tenant);
         var planning = parsePlanningWindow(filters);
+        boolean isSupplierActor = actor.role() == HumanRole.SUPPLIER;
+        String refExistsSql = "(EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.rate_id = r.id)"
+                + " OR EXISTS (SELECT 1 FROM casms_core.booking_offering_snapshot bos WHERE bos.rate_id = r.id))";
         if (planning == null) {
+            String activeContextSql = "EXISTS (SELECT 1 FROM casms_core.supplier_contract c"
+                    + " JOIN casms_core.supplier s ON s.id = c.supplier_id"
+                    + " JOIN casms_core.offering o2 ON o2.id = r.offering_id AND o2.supplier_id = c.supplier_id"
+                    + " WHERE c.id = r.contract_id AND c.supplier_id = r.supplier_id"
+                    + " AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o2.status = 'ACTIVE'"
+                    + " AND c.valid_to >= vn.today)";
             String fields = """
                     r.*, o.code AS offering_code, o.name AS offering_name,
                     (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
@@ -147,8 +156,14 @@ class CommercialCatalog {
                             JOIN casms_core.offering o2 ON o2.id = r.offering_id AND o2.supplier_id = c.supplier_id
                             WHERE c.id = r.contract_id AND c.supplier_id = r.supplier_id
                                 AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o2.status = 'ACTIVE'
-                                AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible
-                    """;
+                                AND vn.today BETWEEN c.valid_from AND c.valid_to)) AS eligible,
+                    """ + refExistsSql + " AS is_referenced, "
+                    + (isSupplierActor
+                        ? "(r.status = 'APPROVED' AND r.activation_mode = 'DIRECT' AND r.effective_to >= vn.today AND NOT " + refExistsSql + " AND " + activeContextSql + ")"
+                        : "false") + " AS can_edit_in_place, "
+                    + (isSupplierActor
+                        ? "(r.status = 'APPROVED' AND r.superseded_at IS NULL AND r.effective_to >= vn.today AND " + activeContextSql + ")"
+                        : "false") + " AS can_supersede";
             String fromSql = RATE.sqlName + " r LEFT JOIN casms_core.offering o ON o.id = r.offering_id AND o.supplier_id = r.supplier_id" + BUSINESS_DATE;
             return store.pageOrdered(fields, fromSql, "r.supplier_id = ? AND r.contract_id = ?",
                     "r.status", "r.id", filters, time.today(), tenant, contract);
@@ -163,7 +178,14 @@ class CommercialCatalog {
                 (r.status = 'APPROVED' AND vn.today BETWEEN r.effective_from AND r.effective_to
                     AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE'
                     AND vn.today BETWEEN c.valid_from AND c.valid_to) AS eligible,
-                """ + planCond + """
+                """ + refExistsSql + " AS is_referenced, "
+                + (isSupplierActor
+                    ? "(r.status = 'APPROVED' AND r.activation_mode = 'DIRECT' AND r.effective_to >= vn.today AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE' AND c.valid_to >= vn.today AND NOT " + refExistsSql + ")"
+                    : "false") + " AS can_edit_in_place, "
+                + (isSupplierActor
+                    ? "(r.status = 'APPROVED' AND r.superseded_at IS NULL AND r.effective_to >= vn.today AND c.status = 'ACTIVE' AND s.status = 'ACTIVE' AND o.status = 'ACTIVE' AND c.valid_to >= vn.today)"
+                    : "false") + " AS can_supersede, "
+                + planCond + """
                  AS planning_eligible,
                 CASE WHEN s.status <> 'ACTIVE' THEN 'SUPPLIER_NOT_ACTIVE'
                      WHEN c.status <> 'ACTIVE' THEN 'CONTRACT_NOT_ACTIVE'
@@ -238,7 +260,14 @@ class CommercialCatalog {
             throw error(CONFLICT, "SUPPLIER_NOT_ACTIVE", "supplierId", "Supplier must be ACTIVE to edit commercial rates.");
         }
         var parent = store.row(CONTRACT, contract, supplier);
-        var record = rate(supplier, contract, rateId);
+        var initial = rate(supplier, contract, rateId);
+        UUID offeringId = (UUID) initial.get("offering_id");
+        // Consistent lock ordering: lockOwn -> lockOffering -> lock predecessor rate row FOR UPDATE
+        lockOffering(offeringId, supplier);
+        var record = store.one("""
+                SELECT * FROM casms_core.contract_offering
+                WHERE id = ? AND supplier_id = ? AND contract_id = ? FOR UPDATE
+                """, rateId, supplier, contract);
         store.revision(record, body.revision());
         store.state(record, "APPROVED");
         LocalDate today = time.today();
@@ -246,7 +275,6 @@ class CommercialCatalog {
             throw error(CONFLICT, "CONTRACT_NOT_ACTIVE", "contractId", "Contract must be ACTIVE to edit commercial rates.");
         }
         time.requireUnexpired(time.date(parent, "valid_to"), today);
-        UUID offeringId = (UUID) record.get("offering_id");
         var offering = store.row(OFFERING, offeringId, supplier);
         if (!"ACTIVE".equals(offering.get("status"))) {
             throw error(CONFLICT, "OFFERING_NOT_ACTIVE", "offeringId", "Offering must be ACTIVE to edit commercial rates.");
@@ -261,14 +289,13 @@ class CommercialCatalog {
                     "Rate effective dates must stay within the contract validity window.");
         }
         time.requireUnexpired(body.effectiveTo(), today);
-        lockOffering(offeringId, supplier);
 
         int cruiseRefs = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.cruise_offering WHERE rate_id = ?", Integer.class, rateId);
         int bookingRefs = store.jdbc.queryForObject(
                 "SELECT count(*) FROM casms_core.booking_offering_snapshot WHERE rate_id = ?", Integer.class, rateId);
-        boolean unreferencedDirect = (cruiseRefs == 0 && bookingRefs == 0)
-                && "DIRECT".equals(record.get("activation_mode"));
+        boolean isReferenced = (cruiseRefs > 0 || bookingRefs > 0);
+        boolean unreferencedDirect = !isReferenced && "DIRECT".equals(record.get("activation_mode"));
 
         if (unreferencedDirect) {
             var overlaps = overlappingApprovedRates(offeringId, rateId, body.effectiveFrom(), body.effectiveTo());
@@ -282,18 +309,107 @@ class CommercialCatalog {
                     WHERE id = ? AND supplier_id = ? AND contract_id = ? AND revision = ?
                     """, newPrice, newComm, body.effectiveFrom(), body.effectiveTo(), actor.id(),
                     rateId, supplier, contract, body.revision()));
-            return enrichRateView(rate(supplier, contract, rateId), today, "IN_PLACE");
+            return enrichRateView(rate(supplier, contract, rateId), today, "IN_PLACE", false, true);
         }
 
-        // Referenced or legacy rate: preserve historical rate immutable and create a bounded future successor
-        var overlaps = overlappingApprovedRates(offeringId, null, body.effectiveFrom(), body.effectiveTo());
-        if (!overlaps.isEmpty()) {
-            List<IamRuleViolationException.OperationalBlocker> blockers = new ArrayList<>(overlaps);
-            blockers.addAll(committedCruiseBlockersForRate(rateId));
+        // Referenced or LEGACY_APPROVAL rate: NEVER overwrite historical pricing; replacement must start tomorrow VN or later
+        LocalDate tomorrow = today.plusDays(1);
+        if (body.effectiveFrom().isBefore(tomorrow)) {
             throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
-                    "Referenced or historical rate cannot be overwritten in-place; choose a non-overlapping future effective window for the successor rate.",
-                    blockers);
+                    "Replacement rate for a referenced or legacy rate must start from tomorrow (" + tomorrow
+                            + " Asia/Ho_Chi_Minh) or later; retroactive or same-day repricing is not allowed.",
+                    committedCruiseBlockersForRate(rateId));
         }
+
+        // Check overlap against OTHER active rates on this offering (always rejected with RATE_DATE_OVERLAP)
+        var otherOverlaps = overlappingApprovedRates(offeringId, rateId, body.effectiveFrom(), body.effectiveTo());
+        if (!otherOverlaps.isEmpty()) {
+            throw new IamRuleViolationException(CONFLICT, "RATE_DATE_OVERLAP",
+                    "Replacement rate effective dates overlap another active rate for this offering.", otherOverlaps);
+        }
+
+        LocalDate oldFrom = time.date(record, "effective_from");
+        LocalDate oldTo = time.date(record, "effective_to");
+        boolean overlapsPredecessor = !body.effectiveFrom().isAfter(oldTo) && !body.effectiveTo().isBefore(oldFrom);
+
+        if (!overlapsPredecessor) {
+            // Non-overlapping future successor (existing V50 path)
+            UUID successorId = UUID.randomUUID();
+            store.jdbc.update("""
+                    INSERT INTO casms_core.contract_offering(
+                        id, contract_id, supplier_id, offering_id, price_vnd,
+                        commission_rate, effective_from, effective_to, status,
+                        activation_mode, direct_activated_by, direct_activated_at, predecessor_rate_id,
+                        proposed_by, updated_by)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'DIRECT', ?, now(), ?, ?, ?)
+                    """, successorId, contract, supplier, offeringId, newPrice, newComm,
+                    body.effectiveFrom(), body.effectiveTo(), actor.id(), rateId, actor.id(), actor.id());
+            return enrichRateView(rate(supplier, contract, successorId), today, "SUCCESSOR_CREATED", false, true);
+        }
+
+        // Overlapping predecessor: already superseded predecessor cannot be cut a second time
+        if (record.get("superseded_at") != null) {
+            throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                    "This rate has already been superseded; edit the active successor rate instead.",
+                    overlappingApprovedRates(offeringId, null, body.effectiveFrom(), body.effectiveTo()));
+        }
+
+        // Must cover through predecessor's oldTo so no unexpected uncovered tail gap is created
+        if (body.effectiveTo().isBefore(oldTo)) {
+            throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                    "Replacement rate effectiveTo (" + body.effectiveTo() + ") must cover through predecessor effectiveTo ("
+                            + oldTo + ") so no coverage gap is left.",
+                    overlappingApprovedRates(offeringId, null, body.effectiveFrom(), body.effectiveTo()));
+        }
+
+        // Full replacement of an unreferenced future legacy rate (effective_from > today)
+        if (!body.effectiveFrom().isAfter(oldFrom)) {
+            if (!isReferenced && oldFrom.isAfter(today) && "LEGACY_APPROVAL".equals(record.get("activation_mode"))) {
+                store.changed(store.jdbc.update("""
+                        UPDATE casms_core.contract_offering
+                        SET status = 'RETIRED', superseded_at = now(), superseded_by = ?, updated_by = ?
+                        WHERE id = ? AND supplier_id = ? AND contract_id = ? AND revision = ?
+                        """, actor.id(), actor.id(), rateId, supplier, contract, body.revision()));
+                UUID successorId = UUID.randomUUID();
+                store.jdbc.update("""
+                        INSERT INTO casms_core.contract_offering(
+                            id, contract_id, supplier_id, offering_id, price_vnd,
+                            commission_rate, effective_from, effective_to, status,
+                            activation_mode, direct_activated_by, direct_activated_at, predecessor_rate_id,
+                            proposed_by, updated_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'DIRECT', ?, now(), ?, ?, ?)
+                        """, successorId, contract, supplier, offeringId, newPrice, newComm,
+                        body.effectiveFrom(), body.effectiveTo(), actor.id(), rateId, actor.id(), actor.id());
+                var out = enrichRateView(rate(supplier, contract, successorId), today, "SUCCESSOR_CREATED", false, true);
+                out.put("previous_effective_to", oldTo);
+                return out;
+            }
+            throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT",
+                    "Cannot replace the full window of an active or referenced rate; choose effectiveFrom after "
+                            + oldFrom + " (and at least " + tomorrow + ").",
+                    rateReferenceBlockers(rateId, oldFrom.minusDays(1)));
+        }
+
+        // Tail supersession: D = body.effectiveFrom() (> oldFrom, <= oldTo, >= tomorrow), old effective_to becomes D - 1
+        LocalDate proposedOldEnd = body.effectiveFrom().minusDays(1);
+        var refConflicts = rateReferenceBlockers(rateId, proposedOldEnd);
+        if (!refConflicts.isEmpty()) {
+            LocalDate maxRefDate = maxReferencedUsageDate(rateId);
+            LocalDate minSafe = (maxRefDate != null && !maxRefDate.plusDays(1).isBefore(tomorrow))
+                    ? maxRefDate.plusDays(1) : tomorrow;
+            String msg = "Cannot supersede rate starting " + body.effectiveFrom()
+                    + " because existing cruises/bookings reference this rate through " + maxRefDate
+                    + ". Earliest safe effectiveFrom is " + minSafe + ".";
+            throw new IamRuleViolationException(CONFLICT, "RATE_EDIT_CONFLICT", msg, refConflicts);
+        }
+
+        // Atomic cutoff of predecessor + contiguous DIRECT successor in the same transaction
+        store.changed(store.jdbc.update("""
+                UPDATE casms_core.contract_offering
+                SET effective_to = ?, original_effective_to = effective_to,
+                    superseded_at = now(), superseded_by = ?, updated_by = ?
+                WHERE id = ? AND supplier_id = ? AND contract_id = ? AND revision = ?
+                """, proposedOldEnd, actor.id(), actor.id(), rateId, supplier, contract, body.revision()));
         UUID successorId = UUID.randomUUID();
         store.jdbc.update("""
                 INSERT INTO casms_core.contract_offering(
@@ -304,7 +420,60 @@ class CommercialCatalog {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 'DIRECT', ?, now(), ?, ?, ?)
                 """, successorId, contract, supplier, offeringId, newPrice, newComm,
                 body.effectiveFrom(), body.effectiveTo(), actor.id(), rateId, actor.id(), actor.id());
-        return enrichRateView(rate(supplier, contract, successorId), today, "SUCCESSOR_CREATED");
+        var out = enrichRateView(rate(supplier, contract, successorId), today, "SUCCESSOR_CREATED", false, true);
+        out.put("previous_effective_to", oldTo);
+        out.put("predecessor_cutoff_to", proposedOldEnd);
+        return out;
+    }
+
+    private LocalDate maxReferencedUsageDate(UUID rateId) {
+        return store.jdbc.queryForObject("""
+                SELECT max(ref_end_date) FROM (
+                    SELECT ((c.return_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ref_end_date
+                    FROM casms_core.cruise_offering co
+                    JOIN casms_core.cruise c ON c.id = co.cruise_id
+                    WHERE co.rate_id = ?
+                    UNION ALL
+                    SELECT ((ow.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ref_end_date
+                    FROM casms_core.offering_window ow
+                    JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                    WHERE co.rate_id = ?
+                    UNION ALL
+                    SELECT ((c.return_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS ref_end_date
+                    FROM casms_core.booking_offering_snapshot bos
+                    JOIN casms_core.booking b ON b.id = bos.booking_id
+                    JOIN casms_core.cruise c ON c.id = b.cruise_id
+                    WHERE bos.rate_id = ?
+                ) refs
+                """, LocalDate.class, rateId, rateId, rateId);
+    }
+
+    private List<IamRuleViolationException.OperationalBlocker> rateReferenceBlockers(UUID rateId, LocalDate proposedOldEnd) {
+        return store.jdbc.query("""
+                SELECT DISTINCT c.id AS cruise_id, c.code AS cruise_code, c.status AS cruise_status,
+                       ((c.return_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS return_vn
+                FROM casms_core.cruise c
+                WHERE (
+                    EXISTS (SELECT 1 FROM casms_core.cruise_offering co WHERE co.cruise_id = c.id AND co.rate_id = ?)
+                    OR EXISTS (SELECT 1 FROM casms_core.booking_offering_snapshot bos
+                               JOIN casms_core.booking b ON b.id = bos.booking_id
+                               WHERE b.cruise_id = c.id AND bos.rate_id = ?)
+                ) AND (
+                    ((c.return_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date > ?
+                    OR EXISTS (
+                        SELECT 1 FROM casms_core.offering_window ow
+                        JOIN casms_core.cruise_offering co ON co.id = ow.cruise_offering_id
+                        WHERE co.cruise_id = c.id AND co.rate_id = ?
+                          AND ((ow.ends_at - interval '1 microsecond') AT TIME ZONE 'Asia/Ho_Chi_Minh')::date > ?
+                    )
+                )
+                ORDER BY return_vn DESC, c.code
+                """, (rs, rowNum) -> new IamRuleViolationException.OperationalBlocker(
+                "CRUISE", rs.getObject("cruise_id", UUID.class), rs.getString("cruise_code"),
+                "CRUISE", rs.getString("cruise_status"),
+                "Cruise " + rs.getString("cruise_code") + " (" + rs.getString("cruise_status")
+                        + ") references this rate through " + rs.getDate("return_vn")),
+                rateId, rateId, proposedOldEnd, rateId, proposedOldEnd);
     }
 
     private void requireSupplierOfferingCapability(UUID supplierId, Map<String, Object> offering) {
@@ -341,11 +510,20 @@ class CommercialCatalog {
     }
 
     private Map<String, Object> enrichRateView(Map<String, Object> row, LocalDate today, String editMode) {
+        return enrichRateView(row, today, editMode, false, true);
+    }
+
+    private Map<String, Object> enrichRateView(
+            Map<String, Object> row, LocalDate today, String editMode, boolean isReferenced, boolean canSupersede) {
         Map<String, Object> out = new LinkedHashMap<>(row);
         LocalDate from = time.date(row, "effective_from");
         LocalDate to = time.date(row, "effective_to");
-        out.put("eligible", "APPROVED".equals(row.get("status")) && !today.isBefore(from) && !today.isAfter(to));
+        boolean approved = "APPROVED".equals(row.get("status"));
+        out.put("eligible", approved && !today.isBefore(from) && !today.isAfter(to));
         out.put("edit_mode", editMode);
+        out.put("is_referenced", isReferenced);
+        out.put("can_edit_in_place", approved && "DIRECT".equals(row.get("activation_mode")) && !isReferenced && !to.isBefore(today));
+        out.put("can_supersede", approved && row.get("superseded_at") == null && !to.isBefore(today) && canSupersede);
         return out;
     }
 

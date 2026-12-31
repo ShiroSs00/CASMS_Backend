@@ -525,7 +525,7 @@ class PostgresBeFinal02ReleaseReadinessTest {
         assertThat(netPayable).isEqualTo(3200000L);
 
         var finalized = expect("POST", "/api/internal/finance/settlements/" + firstStlId + "/finalize",
-                fx.finance(), Map.of("revision", stlRev), 200);
+                fx.finance(), Map.of("revision", stlRev, "dueDate", "2028-01-15"), 200);
         assertThat(finalized.path("status").asText()).isEqualTo("FINALIZED");
 
         var paid = expect("POST", "/api/internal/finance/settlements/" + firstStlId + "/payments",

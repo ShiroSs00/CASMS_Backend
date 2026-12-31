@@ -136,6 +136,12 @@ class ContractOfferingMapping {
     private OffsetDateTime directActivatedAt;
     @Column(name = "predecessor_rate_id")
     private UUID predecessorRateId;
+    @Column(name = "original_effective_to")
+    private LocalDate originalEffectiveTo;
+    @Column(name = "superseded_at")
+    private OffsetDateTime supersededAt;
+    @Column(name = "superseded_by")
+    private UUID supersededBy;
     @Column(name = "updated_by", nullable = false)
     private UUID updatedBy;
     @Column(name = "updated_at", nullable = false)

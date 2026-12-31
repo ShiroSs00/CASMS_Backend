@@ -31,11 +31,11 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api")
 class CoreApi {
     private final AccountService accounts;
+    private final SupplierCatalog suppliers;
 
-
-    CoreApi(AccountService accounts) {
+    CoreApi(AccountService accounts, SupplierCatalog suppliers) {
         this.accounts = accounts;
-
+        this.suppliers = suppliers;
     }
 
     @PostMapping("/auth/register")
@@ -67,8 +67,14 @@ class CoreApi {
 
     @GetMapping("/auth/me")
     Identity me(@AuthenticationPrincipal CorePrincipal actor) {
-        return new Identity(actor.id(), actor.username(), actor.role(), actor.supplierId(),
-                accounts.listFleetCapabilities(actor.id()));
+        var fleetCaps = accounts.listFleetCapabilities(actor.id());
+        if (actor.role() == HumanRole.SUPPLIER && actor.supplierId() != null) {
+            var meta = suppliers.authMetadataForSupplier(actor.supplierId());
+            return new Identity(actor.id(), actor.username(), actor.role(), actor.supplierId(), fleetCaps,
+                    meta.supplierKind(), meta.supplierStatus(), meta.supplierCapabilities(),
+                    meta.allowedTeamTypes(), meta.canCreateTeam());
+        }
+        return new Identity(actor.id(), actor.username(), actor.role(), actor.supplierId(), fleetCaps);
     }
 
     @PostMapping("/admin/users")
@@ -95,9 +101,17 @@ class CoreApi {
     record ResetAccount(String email) {}
     record UserId(UUID id) {}
     record AccessToken(String accessToken) {}
-    record Identity(UUID id, String username, HumanRole role, UUID supplierId, java.util.List<String> fleetCapabilities) {
+    record Identity(UUID id, String username, HumanRole role, UUID supplierId, java.util.List<String> fleetCapabilities,
+                    String supplierKind, String supplierStatus, java.util.List<String> supplierCapabilities,
+                    java.util.List<String> allowedTeamTypes, boolean canCreateTeam) {
         Identity(UUID id, String username, HumanRole role, UUID supplierId) {
-            this(id, username, role, supplierId, java.util.List.of());
+            this(id, username, role, supplierId, java.util.List.of(), null, null,
+                    java.util.List.of(), java.util.List.of(), false);
+        }
+
+        Identity(UUID id, String username, HumanRole role, UUID supplierId, java.util.List<String> fleetCapabilities) {
+            this(id, username, role, supplierId, fleetCapabilities, null, null,
+                    java.util.List.of(), java.util.List.of(), false);
         }
     }
 }

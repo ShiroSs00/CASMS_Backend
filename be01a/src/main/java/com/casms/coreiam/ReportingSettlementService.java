@@ -469,14 +469,30 @@ class ReportingSettlementService {
         }
         long approved = longVal(s, "approved_amount_vnd");
         if (approved < 0) throw error(CONFLICT);
+        Instant now = clock.now();
+        LocalDate todayVn = now.atZone(VN_ZONE).toLocalDate();
+        LocalDate dueDate = req.dueDate();
+        if (approved > 0L) {
+            if (dueDate == null) {
+                throw CatalogStore.error(BAD_REQUEST, "SETTLEMENT_DUE_DATE_REQUIRED", "dueDate",
+                        "Finance must select a payment due date when finalizing a positive settlement.");
+            }
+            if (dueDate.isBefore(todayVn)) {
+                throw CatalogStore.error(BAD_REQUEST, "SETTLEMENT_DUE_DATE_INVALID", "dueDate",
+                        "Payment due date (" + dueDate + ") cannot be before today (" + todayVn + " Asia/Ho_Chi_Minh).");
+            }
+        } else if (dueDate != null) {
+            throw CatalogStore.error(BAD_REQUEST, "SETTLEMENT_DUE_DATE_INVALID", "dueDate",
+                    "Zero-obligation settlement must not specify a payment due date.");
+        }
         // Zero approved obligation transitions directly to PAID without fabricating a 0 VND payment
         String nextStatus = approved == 0L ? "PAID" : "FINALIZED";
-        Instant now = clock.now();
         store.changed(store.jdbc.update("""
                 UPDATE casms_core.supplier_settlement
-                SET status = ?, finalized_by = ?, finalized_at = ?, updated_at = ?, revision = revision + 1
+                SET status = ?, finalized_by = ?, finalized_at = ?, due_date = ?, updated_at = ?, revision = revision + 1
                 WHERE id = ? AND revision = ?
-                """, nextStatus, actor.id(), Timestamp.from(now), Timestamp.from(now), settlementId, req.revision()));
+                """, nextStatus, actor.id(), Timestamp.from(now),
+                dueDate == null ? null : Date.valueOf(dueDate), Timestamp.from(now), settlementId, req.revision()));
         return loadSettlement(settlementId);
     }
 
@@ -944,7 +960,7 @@ class ReportingSettlementService {
                 obl.plannedCommittedVnd(), obl.inProgressVnd(), obl.pendingSettlementVnd(),
                 obl.finalizedApprovedVnd(), obl.outstandingFinalizedVnd(),
                 obl.totalOpenObligationVnd(), obl.adjustmentVnd(), obl.discrepancyVnd(),
-                grains);
+                grains, obl.overdueFinalizedVnd(), obl.unknownDueDateOutstandingVnd());
     }
 
     // ========================================================================
@@ -1552,7 +1568,8 @@ class ReportingSettlementService {
                 d.settledPaidVnd(), d.totalOpenObligationVnd(), settlements,
                 d.plannedCommittedVnd(), d.inProgressVnd(), d.pendingSettlementVnd(),
                 d.outstandingFinalizedVnd(), d.totalOpenObligationVnd(),
-                d.adjustmentVnd(), d.discrepancyVnd(), d.obligationBreakdown());
+                d.adjustmentVnd(), d.discrepancyVnd(), d.obligationBreakdown(),
+                d.overdueFinalizedVnd(), d.unknownDueDateOutstandingVnd());
     }
 
     @Transactional(readOnly = true)
@@ -1596,6 +1613,7 @@ class ReportingSettlementService {
         List<SupplierPayableSummaryRow> allRows = new ArrayList<>();
         long grandAccrued = 0L, grandPaid = 0L, grandOut = 0L;
         long grandFinApproved = 0L, grandFinOut = 0L, grandPending = 0L, grandPlanned = 0L, grandInProg = 0L, grandOpen = 0L, grandDisc = 0L;
+        long grandOverdue = 0L, grandUnknownDue = 0L;
         for (var s : allSuppliers) {
             UUID sid = uuid(s, "id");
             if (suppliersWithWantedStatus != null && !suppliersWithWantedStatus.contains(sid)) {
@@ -1612,28 +1630,54 @@ class ReportingSettlementService {
             grandInProg += t.inProgressVnd();
             grandOpen += t.totalOpenObligationVnd();
             grandDisc += t.discrepancyVnd();
+            grandOverdue += t.overdueFinalizedVnd();
+            grandUnknownDue += t.unknownDueDateOutstandingVnd();
             allRows.add(new SupplierPayableSummaryRow(
                     sid, string(s, "name"), string(s, "kind"),
                     t.baseVnd(), t.finalizedApprovedVnd(), t.paidVnd(),
                     t.totalOpenObligationVnd(), t.unsettledAccruedVnd(), t.discrepancyVnd(),
                     t.plannedCommittedVnd(), t.inProgressVnd(), t.pendingSettlementVnd(),
-                    t.outstandingFinalizedVnd(), t.totalOpenObligationVnd(), t.adjustmentVnd()));
+                    t.outstandingFinalizedVnd(), t.totalOpenObligationVnd(), t.adjustmentVnd(),
+                    t.overdueFinalizedVnd(), t.unknownDueDateOutstandingVnd()));
         }
         int start = Math.min(page * size, allRows.size());
         int end = Math.min(start + size, allRows.size());
         return new SupplierPayablesPage(
                 meta("ALL_TIME", null, null, "COMPLETE", "CANONICAL_PER_GRAIN_OBLIGATIONS_NO_CROSS_GRAIN_CLAMP"),
                 grandAccrued, grandPaid, grandOut, allRows.size(), page, size, allRows.subList(start, end),
-                grandFinApproved, grandFinOut, grandPending, grandPlanned, grandInProg, grandOpen, grandDisc);
+                grandFinApproved, grandFinOut, grandPending, grandPlanned, grandInProg, grandOpen, grandDisc,
+                grandOverdue, grandUnknownDue);
+    }
+
+    private record DueDateEvaluation(String status, Boolean isOverdue, Integer overdueDays) {}
+
+    private static DueDateEvaluation evaluateDueDate(String settlementStatus, long outstandingFinalizedVnd,
+                                                     LocalDate dueDate, LocalDate todayVn) {
+        if (!"FINALIZED".equals(settlementStatus) || outstandingFinalizedVnd <= 0L) {
+            return new DueDateEvaluation("NOT_APPLICABLE", Boolean.FALSE, 0);
+        }
+        if (dueDate == null) {
+            return new DueDateEvaluation("UNKNOWN", null, null);
+        }
+        if (todayVn.isAfter(dueDate)) {
+            int days = (int) java.time.temporal.ChronoUnit.DAYS.between(dueDate, todayVn);
+            return new DueDateEvaluation("OVERDUE", Boolean.TRUE, days);
+        }
+        if (todayVn.isEqual(dueDate)) {
+            return new DueDateEvaluation("DUE_TODAY", Boolean.FALSE, 0);
+        }
+        return new DueDateEvaluation("NOT_DUE", Boolean.FALSE, 0);
     }
 
     private record ObligationTotals(
             long baseVnd, long plannedCommittedVnd, long inProgressVnd, long pendingSettlementVnd,
             long finalizedApprovedVnd, long paidVnd, long outstandingFinalizedVnd,
-            long totalOpenObligationVnd, long adjustmentVnd, long discrepancyVnd, long unsettledAccruedVnd) {}
+            long totalOpenObligationVnd, long adjustmentVnd, long discrepancyVnd, long unsettledAccruedVnd,
+            long overdueFinalizedVnd, long unknownDueDateOutstandingVnd) {}
 
     private static ObligationTotals aggregateObligations(List<SupplierObligationGrain> grains) {
         long base = 0L, planned = 0L, inProg = 0L, pending = 0L, finApp = 0L, paid = 0L, finOut = 0L, open = 0L, adj = 0L, disc = 0L;
+        long overdue = 0L, unknownDue = 0L;
         for (var g : grains) {
             base += g.baseAmountVnd();
             planned += g.plannedCommittedVnd();
@@ -1645,9 +1689,12 @@ class ReportingSettlementService {
             open += g.totalOpenObligationVnd();
             adj += g.adjustmentVnd();
             disc += g.discrepancyVnd();
+            overdue += g.overdueFinalizedVnd();
+            unknownDue += g.unknownDueDateOutstandingVnd();
         }
         long unsettledAccrued = planned + inProg + pending;
-        return new ObligationTotals(base, planned, inProg, pending, finApp, paid, finOut, open, adj, disc, unsettledAccrued);
+        return new ObligationTotals(base, planned, inProg, pending, finApp, paid, finOut, open, adj, disc,
+                unsettledAccrued, overdue, unknownDue);
     }
 
     private List<SupplierObligationGrain> computeCanonicalObligationGrains(
@@ -1719,6 +1766,7 @@ class ReportingSettlementService {
                 ss_grains AS (
                     SELECT ss.id AS settlement_id, ss.settlement_code, ss.supplier_id, ss.cruise_id,
                            ss.settlement_type::text AS settlement_type, ss.status AS settlement_status,
+                           ss.due_date AS due_date,
                            ss.payable_amount_vnd::bigint AS payable_amount_vnd,
                            ss.adjustment_amount_vnd::bigint AS adjustment_amount_vnd,
                            ss.approved_amount_vnd::bigint AS approved_amount_vnd,
@@ -1735,7 +1783,7 @@ class ReportingSettlementService {
                        c.status AS cruise_status,
                        coalesce(b.settlement_type, s.settlement_type) AS settlement_type,
                        coalesce(b.base_vnd, 0)::bigint AS base_vnd,
-                       s.settlement_id, s.settlement_code, s.settlement_status,
+                       s.settlement_id, s.settlement_code, s.settlement_status, s.due_date,
                        coalesce(s.adjustment_amount_vnd, 0)::bigint AS adjustment_vnd,
                        coalesce(s.approved_amount_vnd, 0)::bigint AS approved_vnd,
                        coalesce(s.paid_vnd, 0)::bigint AS paid_vnd
@@ -1749,6 +1797,7 @@ class ReportingSettlementService {
                 """;
 
         var rows = store.jdbc.queryForList(sql, sqlParams.toArray());
+        LocalDate todayVn = clock.now().atZone(VN_ZONE).toLocalDate();
         Map<UUID, SettlementReadinessView> readinessCache = new HashMap<>();
         List<SupplierObligationGrain> out = new ArrayList<>(rows.size());
         for (var r : rows) {
@@ -1761,6 +1810,7 @@ class ReportingSettlementService {
             UUID settlementId = uuid(r, "settlement_id");
             String sCode = string(r, "settlement_code");
             String sStatus = string(r, "settlement_status");
+            LocalDate dueDate = r.get("due_date") instanceof Date d ? d.toLocalDate() : null;
             long adjVnd = longVal(r, "adjustment_vnd");
             long approvedVnd = longVal(r, "approved_vnd");
             long paidVnd = longVal(r, "paid_vnd");
@@ -1833,11 +1883,16 @@ class ReportingSettlementService {
             }
 
             long totalOpen = planned + inProg + pending + finOut;
+            DueDateEvaluation dueEval = evaluateDueDate(sStatus, finOut, dueDate, todayVn);
+            long overdueAmt = "OVERDUE".equals(dueEval.status()) ? finOut : 0L;
+            long unknownDueAmt = "UNKNOWN".equals(dueEval.status()) ? finOut : 0L;
             out.add(new SupplierObligationGrain(
                     sid, cid, cCode, cStatus, sType,
                     settlementId, sCode, sStatus, obligationStatus, progress,
                     canPay, blocker, baseVnd, adjVnd, finApp,
-                    planned, inProg, pending, paidVnd, finOut, totalOpen, disc));
+                    planned, inProg, pending, paidVnd, finOut, totalOpen, disc,
+                    dueDate, dueEval.status(), dueEval.isOverdue(), dueEval.overdueDays(),
+                    overdueAmt, unknownDueAmt));
         }
         return out;
     }
@@ -2569,6 +2624,9 @@ class ReportingSettlementService {
             oblStatus = "READY_FOR_REVIEW".equals(st) ? "SETTLEMENT_READY_FOR_REVIEW" : "SETTLEMENT_DRAFT";
             canPay = false;
         }
+        LocalDate dueDate = s.get("due_date") instanceof Date d ? d.toLocalDate() : null;
+        LocalDate todayVn = clock.now().atZone(VN_ZONE).toLocalDate();
+        DueDateEvaluation dueEval = evaluateDueDate(st, out, dueDate, todayVn);
         return new SupplierSettlementView(
                 id, string(s, "settlement_code"), uuid(s, "cruise_id"), uuid(s, "supplier_id"),
                 string(s, "settlement_type"), st, progress,
@@ -2576,7 +2634,8 @@ class ReportingSettlementService {
                 longVal(s, "payable_amount_vnd"), longVal(s, "adjustment_amount_vnd"), approved,
                 paid, out, longVal(s, "revision"), uuid(s, "created_by"), instant(s, "created_at"),
                 uuid(s, "finalized_by"), instant(s, "finalized_at"), lines, payments,
-                string(s, "supplier_name"), string(s, "cruise_code"), oblStatus, canPay);
+                string(s, "supplier_name"), string(s, "cruise_code"), oblStatus, canPay,
+                dueDate, dueEval.status(), dueEval.isOverdue(), dueEval.overdueDays());
     }
 
     private void recordCostHistory(UUID costId, UUID cruiseId, String action, Long prevActual, Long newActual,

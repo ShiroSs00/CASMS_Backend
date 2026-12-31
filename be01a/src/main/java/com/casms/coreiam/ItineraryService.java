@@ -487,21 +487,37 @@ class ItineraryService {
     List<ShoreTripConfirmationView> listShoreConfirmations(CorePrincipal actor, UUID cruiseId) {
         if (actor.role() == SUPPLIER) {
             UUID supId = store.own(actor);
-            store.one("SELECT id FROM casms_core.cruise WHERE id = ?", cruiseId);
+            var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ?", cruiseId);
             if (!supplierHasLegitimateCruiseContext(supId, cruiseId)) {
                 throw error(FORBIDDEN);
             }
+            String cStatus = string(cruise, "status");
             return store.jdbc.queryForList("""
                     SELECT * FROM casms_core.shore_trip_confirmation
                     WHERE cruise_id = ? AND supplier_id = ?
                     ORDER BY confirmed_starts_at ASC, id ASC
-                    """, cruiseId, supId).stream().map(this::toShoreConfirmation).toList();
+                    """, cruiseId, supId).stream()
+                    .map(r -> toShoreConfirmation(r, actor, cStatus, true))
+                    .toList();
         }
         authorizeCruiseRead(actor, cruiseId);
+        var cruise = store.one("SELECT id, status FROM casms_core.cruise WHERE id = ?", cruiseId);
+        String cStatus = string(cruise, "status");
+        boolean asmAssigned = actor.role() == ACTIVITY_SERVICE_MANAGER && isAssignedActiveAsm(cruiseId, actor.id());
         return store.jdbc.queryForList("""
                 SELECT * FROM casms_core.shore_trip_confirmation
                 WHERE cruise_id = ? ORDER BY confirmed_starts_at ASC, id ASC
-                """, cruiseId).stream().map(this::toShoreConfirmation).toList();
+                """, cruiseId).stream()
+                .map(r -> toShoreConfirmation(r, actor, cStatus, asmAssigned))
+                .toList();
+    }
+
+    private boolean isAssignedActiveAsm(UUID cruiseId, UUID userId) {
+        return Boolean.TRUE.equals(store.jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM casms_core.cruise_manager
+                    WHERE cruise_id = ? AND manager_user_id = ?
+                      AND assignment_type = 'ACTIVITY_SERVICE_MANAGER' AND active = true)
+                """, Boolean.class, cruiseId, userId));
     }
 
     private boolean supplierHasLegitimateCruiseContext(UUID supplierId, UUID cruiseId) {
@@ -631,7 +647,9 @@ class ItineraryService {
                     SELECT * FROM casms_core.shore_trip_confirmation
                     WHERE cruise_id = ? AND supplier_id = ?
                     ORDER BY confirmed_starts_at ASC, id ASC
-                    """, cid, supId).stream().map(this::toShoreConfirmation).toList();
+                    """, cid, supId).stream()
+                    .map(r -> toShoreConfirmation(r, actor, cStatus, true))
+                    .toList();
 
             List<String> actions = new ArrayList<>();
             List<String> blockers = new ArrayList<>();
@@ -640,7 +658,9 @@ class ItineraryService {
                     blockers.add("SUPPLIER_NOT_ACTIVE");
                 } else if (!hasShoreCap) {
                     blockers.add("SHORE_ACTIVITY_CAPABILITY_REQUIRED");
-                } else if (!ownOfferings.isEmpty()) {
+                } else if (ownOfferings.isEmpty()) {
+                    blockers.add("NO_ELIGIBLE_SHORE_OFFERING");
+                } else {
                     boolean hasEligibleStop = false;
                     boolean hasCoveringRate = false;
                     for (var stop : stops) {
@@ -688,9 +708,7 @@ class ItineraryService {
                 }
                 var activeConfs = confs.stream().filter(x -> "CONFIRMED".equals(x.status())).toList();
                 if (!activeConfs.isEmpty()) {
-                    boolean anyRevocable = activeConfs.stream().anyMatch(conf ->
-                            isShoreConfirmationRevocable(cid, conf.id(), conf.cruisePortId(), conf.offeringId()));
-                    if (anyRevocable) {
+                    if (activeConfs.stream().anyMatch(ShoreTripConfirmationView::canRevoke)) {
                         actions.add("CAN_REVOKE");
                     } else {
                         blockers.add("REVOKE_BLOCKED_BY_OFFERING_WINDOW");
@@ -898,7 +916,8 @@ class ItineraryService {
                 sourceRef, actor.id());
         Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
         if (rev != null) CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
-        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", id));
+        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", id),
+                actor, "DRAFT", true);
     }
 
     @Transactional
@@ -943,7 +962,36 @@ class ItineraryService {
         }
         Long rev = store.jdbc.queryForObject("SELECT revision FROM casms_core.cruise WHERE id = ?", Long.class, cruiseId);
         if (rev != null) CruiseRevisionResponseAdvice.recordCommittedRevision(rev);
-        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", confirmationId));
+        return toShoreConfirmation(store.one("SELECT * FROM casms_core.shore_trip_confirmation WHERE id = ?", confirmationId),
+                actor, "DRAFT", true);
+    }
+
+    private record RevokeDecision(boolean canRevoke, String blocker) {}
+
+    private RevokeDecision evaluateShoreConfirmationRevoke(
+            CorePrincipal actor, UUID cruiseId, String cruiseStatus, UUID confirmationId,
+            String confStatus, UUID stopId, UUID offeringId, UUID supplierId, boolean actorAuthorizedForCruise) {
+        boolean rolePermitted = false;
+        if (actor != null) {
+            if (actor.role() == SUPPLIER) {
+                rolePermitted = actorAuthorizedForCruise && supplierId != null && supplierId.equals(actor.supplierId());
+            } else if (actor.role() == ACTIVITY_SERVICE_MANAGER) {
+                rolePermitted = actorAuthorizedForCruise;
+            }
+        }
+        if (!rolePermitted) {
+            return new RevokeDecision(false, "NOT_AUTHORIZED");
+        }
+        if (!"DRAFT".equals(cruiseStatus)) {
+            return new RevokeDecision(false, "CRUISE_NOT_DRAFT");
+        }
+        if (!"CONFIRMED".equals(confStatus)) {
+            return new RevokeDecision(false, "CONFIRMATION_NOT_CONFIRMED");
+        }
+        if (!isShoreConfirmationRevocable(cruiseId, confirmationId, stopId, offeringId)) {
+            return new RevokeDecision(false, "REVOKE_BLOCKED_BY_OFFERING_WINDOW");
+        }
+        return new RevokeDecision(true, null);
     }
 
     private boolean isShoreConfirmationRevocable(UUID cruiseId, UUID confirmationId, UUID stopId, UUID offeringId) {
@@ -966,12 +1014,26 @@ class ItineraryService {
     }
 
     private ShoreTripConfirmationView toShoreConfirmation(Map<String, Object> r) {
+        return toShoreConfirmation(r, null, null, false);
+    }
+
+    private ShoreTripConfirmationView toShoreConfirmation(
+            Map<String, Object> r, CorePrincipal actor, String cruiseStatus, boolean actorAuthorizedForCruise) {
+        UUID id = uuid(r, "id");
+        UUID cid = uuid(r, "cruise_id");
+        UUID stopId = uuid(r, "cruise_port_id");
+        UUID offId = uuid(r, "offering_id");
+        UUID supId = uuid(r, "supplier_id");
+        String st = string(r, "status");
+        RevokeDecision dec = actor == null
+                ? new RevokeDecision(false, null)
+                : evaluateShoreConfirmationRevoke(actor, cid, cruiseStatus, id, st, stopId, offId, supId, actorAuthorizedForCruise);
         return new ShoreTripConfirmationView(
-                uuid(r, "id"), uuid(r, "cruise_id"), uuid(r, "cruise_port_id"),
-                uuid(r, "offering_id"), uuid(r, "supplier_id"),
+                id, cid, stopId, offId, supId,
                 instant(r, "confirmed_starts_at"), instant(r, "confirmed_ends_at"),
-                integer(r, "confirmed_capacity"), string(r, "status"),
-                string(r, "source_reference"), uuid(r, "confirmed_by"), instant(r, "confirmed_at"));
+                integer(r, "confirmed_capacity"), st,
+                string(r, "source_reference"), uuid(r, "confirmed_by"), instant(r, "confirmed_at"),
+                dec.canRevoke(), dec.blocker());
     }
 
     @Transactional(readOnly = true)

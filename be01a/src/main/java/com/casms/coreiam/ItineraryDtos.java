@@ -426,8 +426,18 @@ final class ItineraryDtos {
             String status,
             String sourceReference,
             UUID confirmedBy,
-            Instant confirmedAt
-    ) {}
+            Instant confirmedAt,
+            boolean canRevoke,
+            String revokeBlocker
+    ) {
+        ShoreTripConfirmationView(
+                UUID id, UUID cruiseId, UUID cruisePortId, UUID offeringId, UUID supplierId,
+                Instant confirmedStartsAt, Instant confirmedEndsAt, int confirmedCapacity,
+                String status, String sourceReference, UUID confirmedBy, Instant confirmedAt) {
+            this(id, cruiseId, cruisePortId, offeringId, supplierId, confirmedStartsAt, confirmedEndsAt,
+                    confirmedCapacity, status, sourceReference, confirmedBy, confirmedAt, false, null);
+        }
+    }
 
     record EligibleActivityItem(
             UUID offeringId,

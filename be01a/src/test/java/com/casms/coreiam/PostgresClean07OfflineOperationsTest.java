@@ -235,7 +235,8 @@ class PostgresClean07OfflineOperationsTest {
         assertThat(settlements.size()).isGreaterThanOrEqualTo(1);
         UUID stlId = UUID.fromString(settlements.get(0).path("id").asText());
         long stlRev = settlements.get(0).path("revision").asLong();
-        expect("POST", "/api/internal/finance/settlements/" + stlId + "/finalize", fx.finance(), Map.of("revision", stlRev), 200);
+        expect("POST", "/api/internal/finance/settlements/" + stlId + "/finalize", fx.finance(),
+                Map.of("revision", stlRev, "dueDate", LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(15).toString()), 200);
         // Reopen after finance finalization MUST be rejected (409)
         assertThat(sendRaw("POST", "/api/cruises/" + fx.cruiseId() + "/sync/reopen", fx.ops(), Map.of(),
                 Map.of("reason", "Cannot mutate finalized")).statusCode()).isEqualTo(409);
