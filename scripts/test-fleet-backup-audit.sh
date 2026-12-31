@@ -106,6 +106,25 @@ echo "/dev/root 10000000 1000000 ${MOCK_DF_AVAIL_KB:-2000000} 10% /"
 EOF
 chmod +x "${MOCK_BIN}/df"
 
+cat > "${MOCK_BIN}/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+url="${!#}"
+default_fc='200:{"hourly":{"time":["2027-01-01T00:00"],"wind_gusts_10m":[10.0],"precipitation":[0.0]}}'
+default_mr='200:{"hourly":{"time":["2027-01-01T00:00"],"wave_height":[0.5]}}'
+spec="${MOCK_HOST_CURL_FORECAST:-${default_fc}}"
+if printf '%s' "${url}" | grep -q 'marine-api'; then
+  spec="${MOCK_HOST_CURL_MARINE:-${default_mr}}"
+fi
+if [ "${spec}" = "TIMEOUT" ]; then
+  exit 28
+fi
+code="${spec%%:*}"
+body="${spec#*:}"
+printf '%s\n%s' "${body}" "${code}"
+EOF
+chmod +x "${MOCK_BIN}/curl"
+
 cat > "${MOCK_BIN}/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -140,13 +159,34 @@ case "${cmd}" in
         for f in "$@"; do rm -f "${CONTAINER_FS}${f}"; done
         ;;
       sh)
-        # sh -c 'cat > "/tmp/..."'
+        # Support both: sh -lc 'command -v curl ...' AND sh -c 'cat > "/tmp/..."'
+        if [ "${1:-}" = "-lc" ]; then
+          if printf '%s' "${2:-}" | grep -q 'command -v curl'; then
+            [ "${MOCK_CONTAINER_HAS_CURL:-1}" = "1" ] && exit 0 || exit 1
+          fi
+          exit 0
+        fi
         shift # -c
         target="$(printf '%s' "$1" | sed -E 's/.*> *"([^"]+)".*/\1/')"
         cat > "${CONTAINER_FS}${target}"
         if [ "${MOCK_CORRUPT_VERIFY:-0}" = "1" ]; then
           printf 'CORRUPTED_BYTES' >> "${CONTAINER_FS}${target}"
         fi
+        ;;
+      curl)
+        url="${!#}"
+        default_fc='200:{"hourly":{"time":["2027-01-01T00:00"],"wind_gusts_10m":[10.0],"precipitation":[0.0]}}'
+        default_mr='200:{"hourly":{"time":["2027-01-01T00:00"],"wave_height":[0.5]}}'
+        spec="${MOCK_CONTAINER_CURL_FORECAST:-${default_fc}}"
+        if printf '%s' "${url}" | grep -q 'marine-api'; then
+          spec="${MOCK_CONTAINER_CURL_MARINE:-${default_mr}}"
+        fi
+        if [ "${spec}" = "TIMEOUT" ]; then
+          exit 28
+        fi
+        code="${spec%%:*}"
+        body="${spec#*:}"
+        printf '%s\n%s' "${body}" "${code}"
         ;;
       sha256sum)
         sha256sum "${CONTAINER_FS}${1}"
@@ -171,6 +211,15 @@ case "${cmd}" in
           echo "DROP_DB_CALLED" >> "${LOG_FILE}"
         elif printf '%s' "${sql}" | grep -q 'SELECT current_database()'; then
           echo "${MOCK_PSQL_CURRENT_DB:-casms_be01a_demo}"
+        elif printf '%s' "${sql}" | grep -q 'WITH eligible_cruises AS'; then
+          if [ "${MOCK_WEATHER_TELEMETRY:-}" = "ERROR" ]; then
+            echo "ERROR: simulated weather telemetry SQL failure" >&2
+            exit 1
+          elif [ "${MOCK_WEATHER_TELEMETRY:-}" = "MALFORMED" ]; then
+            echo "not|valid|telemetry"
+          else
+            echo "${MOCK_WEATHER_TELEMETRY:-2|4|0|4|4|0|0}"
+          fi
         elif printf '%s' "${sql}" | grep -q 'WHERE NOT success'; then
           echo "0"
         elif printf '%s' "${sql}" | grep -q 'rolsuper'; then
@@ -336,4 +385,85 @@ test "${rc_t10}" -eq 1
 grep -q 'Concurrent CASMS operation in progress' "${SHARED_LOCK_DIR}/output.log"
 echo "PASS [T10_shared_ops_lock_contention] (exit=${rc_t10})"
 
-echo "=== ALL FLEET BACKUP & AUDIT CONTRACT TESTS PASSED (12/12) ==="
+# ==============================================================================
+# Weather Runtime Read-Only Audit Verdict Regression (W01 .. W10)
+# ==============================================================================
+W_ON_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_demo","COREIAM_DATABASE_NAME=casms_be01a_demo","CASMS_WEATHER_MONITOR_ENABLED=true","CASMS_WEATHER_OPEN_METEO_ENABLED=true","CASMS_WEATHER_ALERT_EMAIL_ENABLED=false","CASMS_WEATHER_MONITOR_INTERVAL_MS=10800000","COREIAM_DDL_PASSWORD=supersecret_pw","COREIAM_TOKEN_SECRET=supersecret_jwt","COREIAM_SEPAY_API_KEY=supersecret_sepay","COREIAM_SMTP_PASSWORD=supersecret_smtp"]}}]'
+
+# W01: Monitor disabled (default/false) -> MONITOR_DISABLED
+run_case "W01_monitor_disabled" "${AUDIT_SCRIPT}" 0 "${VALID_INSPECT}" "${VALID_ENV}"
+grep -q '^WEATHER_RUNTIME_STATUS=MONITOR_DISABLED$' "${WORK_DIR}/W01_monitor_disabled/output.log"
+
+# W02: Provider error (HTTP 503, timeout, or non-JSON HTTP 200) -> PROVIDER_UNAVAILABLE
+run_case "W02A_provider_503" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE="503:error"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02A_provider_503/output.log"
+run_case "W02B_provider_timeout" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_FORECAST="TIMEOUT"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02B_provider_timeout/output.log"
+run_case "W02C_provider_200_non_json" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE="200:<html>proxy error</html>"
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=INVALID_PAYLOAD PAYLOAD_OK=false$' "${WORK_DIR}/W02C_provider_200_non_json/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02C_provider_200_non_json/output.log"
+run_case "W02D_provider_200_missing_time" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE='200:{"hourly":{"wave_height":[0.5]}}'
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=INVALID_PAYLOAD PAYLOAD_OK=false$' "${WORK_DIR}/W02D_provider_200_missing_time/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02D_provider_200_missing_time/output.log"
+run_case "W02E_provider_200_null_values" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_CURL_MARINE='200:{"hourly":{"time":["2027-01-01T00:00"],"wave_height":[null]}}'
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=VALID_EMPTY_VALUES PAYLOAD_OK=false$' "${WORK_DIR}/W02E_provider_200_null_values/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=PROVIDER_UNAVAILABLE$' "${WORK_DIR}/W02E_provider_200_null_values/output.log"
+
+# W03: Host reachable 200 but container probe unavailable -> HOST_ONLY & RUNTIME_NOT_VERIFIED (never PASS!)
+run_case "W03_host_only_not_container" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_CONTAINER_HAS_CURL=0
+grep -q '^OPEN_METEO_PROBE_SOURCE=HOST_ONLY$' "${WORK_DIR}/W03_host_only_not_container/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=RUNTIME_NOT_VERIFIED$' "${WORK_DIR}/W03_host_only_not_container/output.log"
+
+# W04: No eligible cruises in 7-day horizon -> NO_ELIGIBLE_CRUISES
+run_case "W04_no_eligible_cruises" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="0|0|0|0|0|0|0"
+grep -q '^WEATHER_RUNTIME_STATUS=NO_ELIGIBLE_CRUISES$' "${WORK_DIR}/W04_no_eligible_cruises/output.log"
+
+# W05: Historical/stale automated data only (0 fresh) -> SCHEDULER_NOT_VERIFIED
+run_case "W05_historical_stale_only" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|0|0|0|12"
+grep -q '^WEATHER_RUNTIME_STATUS=SCHEDULER_NOT_VERIFIED$' "${WORK_DIR}/W05_historical_stale_only/output.log"
+
+# W06: Manual operator sweeps only (0 automated) -> SCHEDULER_NOT_VERIFIED
+run_case "W06_manual_only" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|0|0|5|0"
+grep -q '^WEATHER_RUNTIME_STATUS=SCHEDULER_NOT_VERIFIED$' "${WORK_DIR}/W06_manual_only/output.log"
+
+# W07: SQL error or malformed telemetry -> RUNTIME_NOT_VERIFIED (zero silent 0|0|0 fallback)
+run_case "W07A_sql_error" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="ERROR"
+grep -q '^WEATHER_RUNTIME_STATUS=RUNTIME_NOT_VERIFIED$' "${WORK_DIR}/W07A_sql_error/output.log"
+run_case "W07B_sql_malformed" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="MALFORMED"
+grep -q '^WEATHER_RUNTIME_STATUS=RUNTIME_NOT_VERIFIED$' "${WORK_DIR}/W07B_sql_malformed/output.log"
+
+# W08: Invalid weather boolean or interval config -> RUNTIME_NOT_VERIFIED
+BAD_BOOL_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_demo","COREIAM_DATABASE_NAME=casms_be01a_demo","CASMS_WEATHER_MONITOR_ENABLED=maybe","CASMS_WEATHER_OPEN_METEO_ENABLED=true"]}}]'
+run_case "W08A_invalid_bool_config" "${AUDIT_SCRIPT}" 0 "${BAD_BOOL_INSPECT}" "${VALID_ENV}"
+grep -q '^WEATHER_CONFIG_VALID=false$' "${WORK_DIR}/W08A_invalid_bool_config/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=RUNTIME_NOT_VERIFIED$' "${WORK_DIR}/W08A_invalid_bool_config/output.log"
+BAD_IV_INSPECT='[{"State":{"Running":true},"Config":{"Env":["COREIAM_JDBC_URL=jdbc:postgresql://casms-db:5432/casms_be01a_demo","COREIAM_DATABASE_NAME=casms_be01a_demo","CASMS_WEATHER_MONITOR_ENABLED=true","CASMS_WEATHER_OPEN_METEO_ENABLED=true","CASMS_WEATHER_MONITOR_INTERVAL_MS=abc"]}}]'
+run_case "W08B_invalid_interval_config" "${AUDIT_SCRIPT}" 0 "${BAD_IV_INSPECT}" "${VALID_ENV}"
+grep -q '^WEATHER_CONFIG_VALID=false$' "${WORK_DIR}/W08B_invalid_interval_config/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=RUNTIME_NOT_VERIFIED$' "${WORK_DIR}/W08B_invalid_interval_config/output.log"
+
+# W09A: Partial stop coverage (1/4 stops) -> scheduler active, coverage PARTIAL (never misreported as FULL)
+run_case "W09A_partial_stop_coverage" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|1|1|0|0"
+grep -q '^WEATHER_SCHEDULER_ACTIVE=true WEATHER_STOP_COVERAGE=1/4 WEATHER_COVERAGE_STATUS=PARTIAL$' "${WORK_DIR}/W09A_partial_stop_coverage/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=WEATHER_RUNTIME_PASS$' "${WORK_DIR}/W09A_partial_stop_coverage/output.log"
+
+# W09B & W10: Full stop coverage (4/4 stops) + operational-time SQL parity + SSM 24KB stdout safety + zero secret leaks
+run_case "W09B_full_stop_coverage" "${AUDIT_SCRIPT}" 0 "${W_ON_INSPECT}" "${VALID_ENV}" env MOCK_WEATHER_TELEMETRY="2|4|0|4|4|0|0"
+grep -q '^OPEN_METEO_PROBE_SOURCE=CONTAINER$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^OPEN_METEO_MARINE_HTTP=200 PAYLOAD_STATUS=VALID_DATA PAYLOAD_OK=true$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^OPEN_METEO_FORECAST_HTTP=200 PAYLOAD_STATUS=VALID_DATA PAYLOAD_OK=true$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^WEATHER_SCHEDULER_ACTIVE=true WEATHER_STOP_COVERAGE=4/4 WEATHER_COVERAGE_STATUS=FULL$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+grep -q '^WEATHER_RUNTIME_STATUS=WEATHER_RUNTIME_PASS$' "${WORK_DIR}/W09B_full_stop_coverage/output.log"
+OUT_BYTES="$(wc -c < "${WORK_DIR}/W09B_full_stop_coverage/output.log")"
+test "${OUT_BYTES}" -lt 20000
+grep -q 'actual_stop_event' "${AUDIT_SCRIPT}"
+grep -q 'operational_stop_estimate' "${AUDIT_SCRIPT}"
+grep -q 'eff_arrival_at' "${AUDIT_SCRIPT}"
+grep -q 'eff_departure_at' "${AUDIT_SCRIPT}"
+if grep -Eq 'supersecret_pw|supersecret_jwt|supersecret_sepay|supersecret_smtp|jdbc:postgresql://' "${WORK_DIR}/W09B_full_stop_coverage/output.log"; then
+  echo "FAIL [W10_no_secrets_leaked]: secret or JDBC URL leaked in weather audit output" >&2
+  exit 1
+fi
+echo "PASS [W10_no_secrets_leaked_and_ssm_stdout_safety]"
+
+echo "=== ALL FLEET BACKUP & AUDIT CONTRACT TESTS PASSED (28/28) ==="
