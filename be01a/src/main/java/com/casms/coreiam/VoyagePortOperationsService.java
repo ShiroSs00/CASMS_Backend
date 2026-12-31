@@ -330,10 +330,14 @@ class VoyagePortOperationsService {
             throw error(CONFLICT);
         }
 
-        // BE-22 D + UI-V1 BE-03: Enforce stop-type sequence & chronological ordering across stops & within stop:
+        // BE-22 D + UI-V1 BE-03 + R01: Enforce stop-type sequence & chronological ordering across stops & within stop:
         // - Departure port (seq == 1): ACTUAL_DEPARTURE does NOT require ACTUAL_ARRIVAL.
-        // - Intermediate port (1 < seq < maxSeq): ACTUAL_ARRIVAL required before DISEMBARK/RETURN/DEPARTURE; DISEMBARK required before RETURN.
-        // - Final port (seq == maxSeq && maxSeq > 1): ACTUAL_DEPARTURE is not allowed (voyage ends on arrival); ACTUAL_ARRIVAL required before DISEMBARK/RETURN.
+        // - Intermediate port (1 < seq < maxSeq): ACTUAL_ARRIVAL required before DISEMBARK/RETURN/DEPARTURE;
+        //   if no passengers disembark (effDis == null), ARRIVAL -> DEPARTURE is valid;
+        //   if ACTUAL_DISEMBARK was recorded, ACTUAL_RETURN_TO_SHIP is required before normal ACTUAL_DEPARTURE.
+        // - Final port (seq == maxSeq && maxSeq > 1): ACTUAL_DEPARTURE is not allowed (voyage ends on arrival);
+        //   ACTUAL_ARRIVAL required before DISEMBARK/RETURN.
+        // - Historical corrections (supersedesId != null) preserve append-only auditability on legacy records.
         // - Chronological invariant: prevStop.ACTUAL_DEPARTURE <= ACTUAL_ARRIVAL <= ACTUAL_DISEMBARK < ACTUAL_RETURN_TO_SHIP <= ACTUAL_DEPARTURE <= nextStop.ACTUAL_ARRIVAL
         int stopSeq = integer(stop, "seq");
         Integer maxSeqVal = store.jdbc.queryForObject(
@@ -352,15 +356,19 @@ class VoyagePortOperationsService {
             throw error(UNPROCESSABLE_ENTITY, "FINAL_PORT_DEPARTURE_NOT_ALLOWED", "eventType",
                     "Cannot record ACTUAL_DEPARTURE at the final port of a voyage.");
         }
-        if (stopSeq > 1 && ("ACTUAL_DISEMBARK".equals(eventType)
+        if (stopSeq > 1 && supersedesId == null && ("ACTUAL_DISEMBARK".equals(eventType)
                 || "ACTUAL_RETURN_TO_SHIP".equals(eventType)
                 || "ACTUAL_DEPARTURE".equals(eventType)) && effArr == null) {
             throw error(UNPROCESSABLE_ENTITY, "ACTUAL_ARRIVAL_REQUIRED", "eventType",
                     "ACTUAL_ARRIVAL must be recorded at this port before " + eventType + ".");
         }
-        if ("ACTUAL_RETURN_TO_SHIP".equals(eventType) && effDis == null) {
+        if ("ACTUAL_RETURN_TO_SHIP".equals(eventType) && supersedesId == null && effDis == null) {
             throw error(UNPROCESSABLE_ENTITY, "ACTUAL_DISEMBARK_REQUIRED", "eventType",
                     "ACTUAL_DISEMBARK must be recorded before ACTUAL_RETURN_TO_SHIP.");
+        }
+        if ("ACTUAL_DEPARTURE".equals(eventType) && supersedesId == null && effDis != null && effRet == null) {
+            throw error(UNPROCESSABLE_ENTITY, "ACTUAL_RETURN_TO_SHIP_REQUIRED", "eventType",
+                    "ACTUAL_RETURN_TO_SHIP must be recorded after ACTUAL_DISEMBARK before ACTUAL_DEPARTURE.");
         }
 
         if (effArr != null && effDis != null && effDis.isBefore(effArr)) throw error(UNPROCESSABLE_ENTITY);
@@ -374,8 +382,13 @@ class VoyagePortOperationsService {
             var prevStop = store.jdbc.queryForList(
                     "SELECT id FROM casms_core.cruise_port WHERE cruise_id = ? AND seq = ?", cruiseId, stopSeq - 1);
             if (!prevStop.isEmpty()) {
-                var prevDep = findCanonicalActual(uuid(prevStop.getFirst(), "id"), "ACTUAL_DEPARTURE");
+                UUID prevStopId = uuid(prevStop.getFirst(), "id");
+                var prevDep = findCanonicalActual(prevStopId, "ACTUAL_DEPARTURE");
                 if (prevDep != null && actualAt.isBefore(instant(prevDep, "actual_at"))) {
+                    throw error(UNPROCESSABLE_ENTITY);
+                }
+                var prevArr = findCanonicalActual(prevStopId, "ACTUAL_ARRIVAL");
+                if (prevArr != null && actualAt.isBefore(instant(prevArr, "actual_at"))) {
                     throw error(UNPROCESSABLE_ENTITY);
                 }
             }
@@ -880,7 +893,7 @@ class VoyagePortOperationsService {
         store.authorize(actor, STAFF_MANAGER);
         var cruise = store.one("SELECT status FROM casms_core.cruise WHERE id = ?", cruiseId);
         requireAssignedRole(actor.id(), cruiseId, "STAFF_MANAGER");
-        if (!"IN_PROGRESS".equals(string(cruise, "status"))) {
+        if (!"IN_PROGRESS".equals(string(cruise, "status")) || offlineSync.isCruiseSyncClosed(cruiseId)) {
             throw error(CONFLICT);
         }
     }

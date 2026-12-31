@@ -1,40 +1,37 @@
 # CASMS — Weather Monitoring Read-Only Runtime Verification (`03_WEATHER_RUNTIME_VERIFICATION`)
 
-## 1. Read-Only Code & Architecture Audit
+> **LIVE AWS RUNTIME VERDICT:** **`RUNTIME_NOT_VERIFIED`**
+> Live AWS EC2 container environment flags (`CASMS_WEATHER_MONITOR_ENABLED`, `CASMS_WEATHER_OPEN_METEO_ENABLED`, `CASMS_WEATHER_ALERT_EMAIL_ENABLED`), live scheduler tick logs, and live DB weather provenance rows **cannot be verified read-only** with the currently scoped AWS/SSM permissions. We explicitly **do NOT conclude** that live AWS flags are `false` merely from default source code values, and we **do NOT mark live weather runtime as PASS**.
 
+## 1. Read-Only Code & Architecture Audit (Source Verified)
+
+- **Controller:** `be01a/src/main/java/com/casms/coreiam/WeatherMonitoringApi.java`
+  - Manual sweep trigger: **`POST /api/ops/weather-monitoring/run`** (`OPERATIONS_MANAGER`) — **WRITE endpoint** (creates/updates weather alerts and run history; must **NEVER** be called as a read-only check).
+  - Read endpoints: `GET /api/ops/weather-bulletins`, `GET /api/ops/weather-alerts`, `GET /api/ops/weather-alerts/{id}/history`, `GET /api/cruises/{id}/weather-references`, `GET /api/cruises/{id}/weather-reviews`.
 - **Service:** `be01a/src/main/java/com/casms/coreiam/WeatherMonitoringService.java`
-  - Scheduled sweep: `@Scheduled(fixedDelayString = "${casms.weather.monitor.interval-ms:10800000}")` (every 3h), gated by `casms.weather.monitor.enabled` (default `false`).
-  - Manual sweep: `POST /api/weather-monitoring/sweep` (`OPERATIONS_MANAGER`), invokes `runMonitoringSweepInternal("SYSTEM_JOB", actor.id())` vs scheduled `runMonitoringSweepInternal("SYSTEM_JOB", null)` — clear provenance separation (`triggeredByActorId`).
-  - Multi-instance concurrency safety: pins a dedicated JDBC `Connection` for session-level `pg_try_advisory_lock(hashtext('casms_weather_monitor_sweep'))` / unlock.
-  - Alert deduplication & history: deterministic `material_hash` coalescing adjacent hazardous hours; `weather_alert_history` is append-only (enforced by runtime DB ACL `DELETE` denial).
+  - Scheduled sweep: `@Scheduled(fixedDelayString = "${casms.weather.monitor.interval-ms:10800000}")` (default 3h), gated by `casms.weather.monitor.enabled` (source default `false`).
+  - Provenance separation: scheduled tick passes `triggeredByActorId = null` (`SYSTEM_JOB`), whereas manual `POST /api/ops/weather-monitoring/run` passes `triggeredByActorId = actor.id()` (`SYSTEM_JOB`).
+  - Multi-instance lock: dedicated JDBC `Connection` for session-level `pg_try_advisory_lock(hashtext('casms_weather_monitor_sweep'))` / unlock.
+  - Append-only history: `weather_alert_history` blocks `DELETE` at DB ACL level; deterministic `material_hash` deduplicates adjacent hazardous hourly episodes.
 - **Provider Adapter:** `be01a/src/main/java/com/casms/coreiam/WeatherProviderAdapter.java`
-  - Live fetch gated by `casms.weather.open-meteo.enabled` (default `false` — fail-closed).
-  - Status taxonomy explicitly handled:
-    - Missing port coordinates -> `UNAVAILABLE`
-    - `validAt > now + 7 days` -> `OUTSIDE_HORIZON`
-    - `validAt < now - 6 hours` -> `STALE`
-    - `liveEnabled == false` -> `UNAVAILABLE` (fail-closed)
-  - Independent 600s success caching for Marine & Forecast endpoints per `(lat, lon)`, bounded failure backoff (`30s`, respecting `Retry-After` up to `120s`).
-- **Unit & Integration Test Coverage:** Verified PASS in `BeHandoffG1G6_20261230UnitTest` (7/7 PASS) and `PostgresSc01AndDbFinalTest` (PASS).
+  - Live fetch gated by `casms.weather.open-meteo.enabled` (source default `false`).
+  - Explicit status handling: missing port coordinates -> `UNAVAILABLE`; `validAt > now + 7d` -> `OUTSIDE_HORIZON`; `validAt < now - 6h` -> `STALE`; `liveEnabled == false` -> `UNAVAILABLE`.
+  - 600s per-`(lat, lon)` success cache + 30s bounded backoff (honoring `Retry-After` up to 120s).
+- **Local Test Coverage:** Verified PASS in `BeHandoffG1G6_20261230UnitTest` (7/7 PASS) and `PostgresSc01AndDbFinalTest` (PASS).
 
-## 2. Online & Infrastructure Read-Only Verification
+## 2. Read-Only Online & AWS/SSM Scope Audit
 
-- **Online API Health (`https://fcraft.io.vn/api/public/cruises`):** `HTTP 200` (11,989 bytes).
-- **Last Verified AWS Online Gate:** `Verify Clean Core Online` Run `52473564761` (`SUCCESS`, `BACKEND_ONLINE_GO=PASS`) on `casms_be01a_data03_demo_20261229_072503` (107 tables, PostgreSQL 17.12). Note: Live AWS has NOT yet been deployed with PR #160/#162 (`V50..V52`) or this PR (per strict no-deploy guardrail).
-- **Live AWS Weather Flags Status:** **DISABLED (FAIL-CLOSED)**
-  - Confirmed in `.env.example` (L62-64), `docker-compose.yml` (L84-86), and `scripts/provision-clean-core.sh` (L738-740):
-    - `CASMS_WEATHER_MONITOR_ENABLED=false`
-    - `CASMS_WEATHER_OPEN_METEO_ENABLED=false`
-    - `CASMS_WEATHER_ALERT_EMAIL_ENABLED=false`
-  - No SSM mode currently enables weather flags on EC2 (`CASMS-ProvisionCleanCoreDemo.json` only exposes `preflight`, `init`, `resume`, `verify`, `stage-candidate`, `prepare-demo-cutover`, `enable-demo-sepay`).
-- **Open-Meteo Upstream Connectivity Probe (Read-Only):**
-  - `https://marine-api.open-meteo.com/v1/marine?latitude=20.9101&longitude=107.1839&hourly=wave_height&timezone=Asia%2FHo_Chi_Minh&forecast_days=1` -> **`HTTP 200`** (853 bytes)
-  - `https://api.open-meteo.com/v1/forecast?latitude=20.9101&longitude=107.1839&hourly=wind_gusts_10m,precipitation&timezone=Asia%2FHo_Chi_Minh&forecast_days=1` -> **`HTTP 200`** (1,019 bytes)
+- **Public HTTPS Health (`https://fcraft.io.vn/api/public/cruises`):** `HTTP 200` (11,989 bytes).
+- **Open-Meteo Upstream Reachability (Read-Only Probe from local runner):**
+  - `https://marine-api.open-meteo.com/v1/marine?latitude=20.9101&longitude=107.1839&hourly=wave_height&timezone=Asia%2FHo_Chi_Minh&forecast_days=1` -> `HTTP 200` (853 bytes)
+  - `https://api.open-meteo.com/v1/forecast?latitude=20.9101&longitude=107.1839&hourly=wind_gusts_10m,precipitation&timezone=Asia%2FHo_Chi_Minh&forecast_days=1` -> `HTTP 200` (1,019 bytes)
+- **AWS/SSM Read-Only Capability Audit (`infra/aws-ssm/*.json`):**
+  - Audited all 4 scoped custom SSM documents (`CASMS-VerifyCleanCoreOnline.json`, `CASMS-FleetReadOnlyAudit.json`, `CASMS-BackupDemoDbOnly.json`, `CASMS-ProvisionCleanCoreDemo.json`).
+  - None of the existing read-only SSM documents inspect `CASMS_WEATHER_MONITOR_ENABLED` / `CASMS_WEATHER_OPEN_METEO_ENABLED` / `CASMS_WEATHER_ALERT_EMAIL_ENABLED` from `docker inspect casms-backend`, nor do they query `casms_core.weather_alert`, `weather_alert_history`, `weather_reference`, or `port` coordinate coverage on the live EC2 database.
+  - `CASMS-GitHub-DemoOps-Role` intentionally excludes `AWS-RunShellScript`.
+  - **Result:** Live AWS container weather flags, scheduler execution logs, provider status, and DB provenance are recorded as **`RUNTIME_NOT_VERIFIED`** (not inferred from `.env.example` or `docker-compose.yml` defaults).
 
-## 3. Blocker & Safe Activation Plan (Zero Online Mutation Taken)
+## 3. Safe Verification & Activation Plan (Zero Online Mutation Taken)
 
-- **Blocker for Live Auto-Weather Alerts:** `CASMS_WEATHER_MONITOR_ENABLED=false` and `CASMS_WEATHER_OPEN_METEO_ENABLED=false` on EC2 `.env`.
-- **Recommended Safe Activation Plan (When PO Approves):**
-  1. Add a dedicated audited mode (e.g., `enable-demo-weather`) to `provision-clean-core.sh`, `CASMS-ProvisionCleanCoreDemo.json`, and `provision-clean-core-demo.yml` (mirroring the proven `enable-demo-sepay` pattern: backup `.env`, update ONLY `CASMS_WEATHER_MONITOR_ENABLED=true` and `CASMS_WEATHER_OPEN_METEO_ENABLED=true`, keep `CASMS_WEATHER_ALERT_EMAIL_ENABLED=false` while SMTP is `FAIL_CLOSED`, restart only `casms-backend`, verify health + rollback on failure).
-  2. Verify all active operational ports have confirmed `(latitude, longitude)` coordinates so sweeps do not degrade to `UNAVAILABLE`.
-  3. Trigger 1 read-only/manual `OPERATIONS_MANAGER` sweep (`POST /api/weather-monitoring/sweep`) and confirm `SYSTEM_JOB` alerts populate without duplicate rows.
+1. **Read-only live verification first (no state change):** Extend `CASMS-VerifyCleanCoreOnline.json` or `CASMS-FleetReadOnlyAudit.json` (with AWS Owner updating SSM DefaultVersion) to print boolean-only values of `CASMS_WEATHER_MONITOR_ENABLED`, `CASMS_WEATHER_OPEN_METEO_ENABLED`, `CASMS_WEATHER_ALERT_EMAIL_ENABLED` from `casms-backend` container config (never secrets), plus read-only counts from `casms_core.port` (missing lat/lon count) and latest timestamps/provenance from `casms_core.weather_alert` / `weather_alert_history`.
+2. **Controlled activation (only after PO approval):** If live verification confirms weather flags are `false`, add a dedicated audited mode (mirroring `enable-demo-sepay`) to update only `CASMS_WEATHER_MONITOR_ENABLED=true` and `CASMS_WEATHER_OPEN_METEO_ENABLED=true` (keeping `CASMS_WEATHER_ALERT_EMAIL_ENABLED=false` while SMTP is `FAIL_CLOSED`), then optionally trigger `POST /api/ops/weather-monitoring/run` as `OPERATIONS_MANAGER` once approved as a write action.

@@ -12074,12 +12074,21 @@
         "responses": {
           "201": {
             "description": "Success"
+          },
+          "403": {
+            "description": "Forbidden — CRUISE_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — TEMPLATE_CODE_EXISTS"
           }
         },
         "security": [
           {
             "bearerAuth": []
           }
+        ],
+        "x-roles": [
+          "CRUISE_MANAGER"
         ]
       }
     },
@@ -12343,13 +12352,30 @@
         ],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Assigned CruiseManagerView including managerUsername",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CruiseManagerView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Wrong role, disabled user, ship manager conflict, or closed cruise"
           }
         },
         "security": [
           {
             "bearerAuth": []
           }
+        ],
+        "x-roles": [
+          "OPERATIONS_MANAGER",
+          "CRUISE_MANAGER"
         ]
       }
     },
@@ -13019,13 +13045,19 @@
     },
     "/api/cruise-templates/{id}/versions": {
       "post": {
-        "summary": "Create immutable cruise template version with stops and legs",
+        "summary": "Create cruise template version (CRUISE_MANAGER only; rejects RETIRED template)",
         "tags": [
           "ITX Itinerary Feasibility"
         ],
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — CRUISE_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — template is RETIRED"
           }
         },
         "requestBody": {
@@ -13037,7 +13069,10 @@
               }
             }
           }
-        }
+        },
+        "x-roles": [
+          "CRUISE_MANAGER"
+        ]
       },
       "get": {
         "tags": [
@@ -13324,7 +13359,17 @@
         "summary": "List active and historical cruise role assignments including managerUsername",
         "responses": {
           "200": {
-            "description": "Assignments"
+            "description": "Assignments including managerUsername",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CruiseManagerView"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -13639,13 +13684,22 @@
     },
     "/api/cruises/{id}/stops/{stopId}/actual-events": {
       "post": {
-        "summary": "Record actual stop arrival/disembark/return/departure event",
+        "summary": "Record append-only actual stop event or correction (assigned STAFF_MANAGER only on IN_PROGRESS cruise with open sync)",
         "tags": [
           "BE06 Trip Operations"
         ],
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — assigned STAFF_MANAGER only (OPERATIONS_MANAGER and unassigned STAFF_MANAGER rejected)"
+          },
+          "409": {
+            "description": "Conflict — cruise not IN_PROGRESS, offline sync CLOSED, or duplicate without supersedesEventId+correctionReason"
+          },
+          "422": {
+            "description": "Unprocessable Entity — stop-type sequence or chronology violation (FINAL_PORT_DEPARTURE_NOT_ALLOWED, ACTUAL_ARRIVAL_REQUIRED, ACTUAL_DISEMBARK_REQUIRED, ACTUAL_RETURN_TO_SHIP_REQUIRED)"
           }
         },
         "requestBody": {
@@ -13657,7 +13711,10 @@
               }
             }
           }
-        }
+        },
+        "x-roles": [
+          "STAFF_MANAGER"
+        ]
       }
     },
     "/api/cruises/{id}/actual-itinerary": {
@@ -14287,12 +14344,21 @@
         }
       },
       "patch": {
-        "summary": "Update active cruise template metadata (revision protected)",
+        "summary": "Update cruise template (CRUISE_MANAGER only)",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — CRUISE_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — template is RETIRED or revision mismatch"
           }
-        }
+        },
+        "x-roles": [
+          "CRUISE_MANAGER"
+        ]
       }
     },
     "/api/cruise-templates/{id}/versions/{versionId}": {
@@ -14582,22 +14648,40 @@
     },
     "/api/cruise-templates/{id}/retire": {
       "post": {
-        "summary": "Retire cruise template (preserves historical cruises)",
+        "summary": "Retire cruise template (CRUISE_MANAGER only)",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — CRUISE_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — already RETIRED"
           }
-        }
+        },
+        "x-roles": [
+          "CRUISE_MANAGER"
+        ]
       }
     },
     "/api/cruise-templates/{id}/versions/{versionId}/retire": {
       "post": {
-        "summary": "Retire cruise template version (preserves historical cruises)",
+        "summary": "Retire cruise template version (CRUISE_MANAGER only)",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — CRUISE_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — already RETIRED"
           }
-        }
+        },
+        "x-roles": [
+          "CRUISE_MANAGER"
+        ]
       }
     },
     "/api/cruises/{id}/ship-replacement/preview": {
@@ -15388,45 +15472,81 @@
     "/api/cruises/{id}/timing-incidents": {
       "post": {
         "operationId": "createTimingIncident",
-        "summary": "SC01-F: Assigned STAFF_MANAGER reports narrow timing-affecting incident on IN_PROGRESS voyage",
+        "summary": "Report narrow timing-affecting incident (assigned STAFF_MANAGER only on IN_PROGRESS cruise with open sync)",
         "responses": {
           "201": {
             "description": "Created"
+          },
+          "403": {
+            "description": "Forbidden — assigned STAFF_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — cruise not IN_PROGRESS or offline sync CLOSED"
           }
-        }
+        },
+        "x-roles": [
+          "STAFF_MANAGER"
+        ]
       }
     },
     "/api/cruises/{id}/timing-incidents/{incidentId}": {
       "patch": {
         "operationId": "updateTimingIncident",
-        "summary": "SC01-F: Update or resolve voyage timing incident with optimistic revision",
+        "summary": "Update or resolve voyage timing incident (assigned STAFF_MANAGER only on IN_PROGRESS cruise with open sync)",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — assigned STAFF_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — revision mismatch, cruise not IN_PROGRESS, or offline sync CLOSED"
           }
-        }
+        },
+        "x-roles": [
+          "STAFF_MANAGER"
+        ]
       }
     },
     "/api/cruises/{id}/operational-estimates/preview": {
       "post": {
         "operationId": "previewOperationalEstimate",
-        "summary": "SC01-F: Read-only preview of operational ETD/ETA update, downstream port impacts & fixed-time activity warnings",
+        "summary": "Read-only preview of operational ETD/ETA update (assigned STAFF_MANAGER only on IN_PROGRESS cruise with open sync)",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — assigned STAFF_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — cruise not IN_PROGRESS or offline sync CLOSED"
           }
-        }
+        },
+        "x-roles": [
+          "STAFF_MANAGER"
+        ]
       }
     },
     "/api/cruises/{id}/operational-estimates": {
       "post": {
         "operationId": "commitOperationalEstimate",
-        "summary": "SC01-F: Persist staff-confirmed operational ETD/ETA update without mutating approved plan or activity windows",
+        "summary": "Persist staff-confirmed operational ETD/ETA update (assigned STAFF_MANAGER only on IN_PROGRESS cruise with open sync)",
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "403": {
+            "description": "Forbidden — assigned STAFF_MANAGER only"
+          },
+          "409": {
+            "description": "Conflict — cruise not IN_PROGRESS, offline sync CLOSED, or baseRevision mismatch"
           }
-        }
+        },
+        "x-roles": [
+          "STAFF_MANAGER"
+        ]
       }
     },
     "/api/ships/{id}/offering-placement-candidates": {
@@ -18688,6 +18808,56 @@
             "items": {
               "$ref": "#/components/schemas/FleetSupplierDashboard"
             }
+          }
+        }
+      },
+      "CruiseManagerView": {
+        "type": "object",
+        "required": [
+          "id",
+          "cruiseId",
+          "managerUserId",
+          "managerUsername",
+          "assignmentType",
+          "assignedBy",
+          "assignedAt",
+          "active"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cruiseId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "managerUserId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "managerUsername": {
+            "type": "string",
+            "description": "Username of the assigned manager from casms_core.app_user"
+          },
+          "assignmentType": {
+            "type": "string",
+            "enum": [
+              "CRUISE_MANAGER",
+              "ACTIVITY_SERVICE_MANAGER",
+              "STAFF_MANAGER"
+            ]
+          },
+          "assignedBy": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "assignedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "active": {
+            "type": "boolean"
           }
         }
       }

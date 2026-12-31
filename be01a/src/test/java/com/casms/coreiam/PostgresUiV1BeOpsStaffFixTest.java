@@ -157,24 +157,28 @@ class PostgresUiV1BeOpsStaffFixTest {
         UUID port1 = createPort(ops, "SEQ-P1");
         UUID port2 = createPort(ops, "SEQ-P2");
         UUID port3 = createPort(ops, "SEQ-P3");
+        UUID port4 = createPort(ops, "SEQ-P4");
 
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-        Instant dep = now.minus(12, ChronoUnit.HOURS);
+        Instant dep = now.minus(16, ChronoUnit.HOURS);
         Instant ret = now.plus(36, ChronoUnit.HOURS);
         UUID cruiseId = UUID.randomUUID();
         UUID stop1Id = UUID.randomUUID();
         UUID stop2Id = UUID.randomUUID();
         UUID stop3Id = UUID.randomUUID();
+        UUID stop4Id = UUID.randomUUID();
         UUID leg1Id = UUID.randomUUID();
         UUID leg2Id = UUID.randomUUID();
+        UUID leg3Id = UUID.randomUUID();
 
-        // Seed a 3-stop IN_PROGRESS cruise respecting all SQL triggers
+        // Seed a 4-stop IN_PROGRESS cruise respecting all SQL triggers:
+        // stop1 (departure), stop2 (intermediate with disembark), stop3 (intermediate no-disembark), stop4 (final)
         new TransactionTemplate(tx).executeWithoutResult(s -> {
             jdbc.update("""
                     INSERT INTO casms_core.cruise(
                         id, code, title, ship_id, model_version_id, departure_at, return_at, sale_open_at, sale_close_at,
                         scope_country, max_passengers, status, created_by, updated_by)
-                    VALUES (?, ?, '3-Stop Ops Staff Fix Voyage', ?, ?, ?, ?, ?, ?, 'VN', 40, 'DRAFT', ?, ?)
+                    VALUES (?, ?, '4-Stop Ops Staff Fix Voyage', ?, ?, ?, ?, ?, ?, 'VN', 40, 'DRAFT', ?, ?)
                     """, cruiseId, code("UIV1-CR"), shipId, modelVerId,
                     java.sql.Timestamp.from(dep), java.sql.Timestamp.from(ret),
                     java.sql.Timestamp.from(dep.minus(10, ChronoUnit.DAYS)), java.sql.Timestamp.from(dep.minus(1, ChronoUnit.DAYS)),
@@ -184,11 +188,13 @@ class PostgresUiV1BeOpsStaffFixTest {
                     VALUES
                       (?, ?, 1, ?, 'VN', ?, ?, 500000),
                       (?, ?, 2, ?, 'VN', ?, ?, 500000),
-                      (?, ?, 3, ?, 'VN', ?, ?, 500000)
+                      (?, ?, 3, ?, 'VN', ?, ?, 500000),
+                      (?, ?, 4, ?, 'VN', ?, ?, 500000)
                     """,
                     stop1Id, cruiseId, port1, java.sql.Timestamp.from(dep), java.sql.Timestamp.from(dep.plus(1, ChronoUnit.HOURS)),
-                    stop2Id, cruiseId, port2, java.sql.Timestamp.from(dep.plus(4, ChronoUnit.HOURS)), java.sql.Timestamp.from(dep.plus(10, ChronoUnit.HOURS)),
-                    stop3Id, cruiseId, port3, java.sql.Timestamp.from(ret.minus(2, ChronoUnit.HOURS)), java.sql.Timestamp.from(ret));
+                    stop2Id, cruiseId, port2, java.sql.Timestamp.from(dep.plus(4, ChronoUnit.HOURS)), java.sql.Timestamp.from(dep.plus(8, ChronoUnit.HOURS)),
+                    stop3Id, cruiseId, port3, java.sql.Timestamp.from(dep.plus(10, ChronoUnit.HOURS)), java.sql.Timestamp.from(dep.plus(13, ChronoUnit.HOURS)),
+                    stop4Id, cruiseId, port4, java.sql.Timestamp.from(ret.minus(2, ChronoUnit.HOURS)), java.sql.Timestamp.from(ret));
             jdbc.update("""
                     INSERT INTO casms_core.cruise_leg(
                         id, cruise_id, seq, from_stop_id, to_stop_id, from_port_id, to_port_id,
@@ -197,12 +203,15 @@ class PostgresUiV1BeOpsStaffFixTest {
                         planned_departure_at, planned_arrival_at)
                     VALUES
                       (?, ?, 1, ?, ?, ?, ?, 150, 30, 18.0, 15.0, 'CLASSIFICATION_CERT', ?, ?),
-                      (?, ?, 2, ?, ?, ?, ?, 150, 30, 18.0, 15.0, 'CLASSIFICATION_CERT', ?, ?)
+                      (?, ?, 2, ?, ?, ?, ?, 100, 20, 12.0, 15.0, 'CLASSIFICATION_CERT', ?, ?),
+                      (?, ?, 3, ?, ?, ?, ?, 150, 30, 18.0, 15.0, 'CLASSIFICATION_CERT', ?, ?)
                     """,
                     leg1Id, cruiseId, stop1Id, stop2Id, port1, port2,
                     java.sql.Timestamp.from(dep.plus(1, ChronoUnit.HOURS)), java.sql.Timestamp.from(dep.plus(4, ChronoUnit.HOURS)),
                     leg2Id, cruiseId, stop2Id, stop3Id, port2, port3,
-                    java.sql.Timestamp.from(dep.plus(10, ChronoUnit.HOURS)), java.sql.Timestamp.from(ret.minus(2, ChronoUnit.HOURS)));
+                    java.sql.Timestamp.from(dep.plus(8, ChronoUnit.HOURS)), java.sql.Timestamp.from(dep.plus(10, ChronoUnit.HOURS)),
+                    leg3Id, cruiseId, stop3Id, stop4Id, port3, port4,
+                    java.sql.Timestamp.from(dep.plus(13, ChronoUnit.HOURS)), java.sql.Timestamp.from(ret.minus(2, ChronoUnit.HOURS)));
             jdbc.update("""
                     INSERT INTO casms_core.cruise_manager(id, cruise_id, manager_user_id, assignment_type, assigned_by, active)
                     VALUES (?, ?, ?, 'CRUISE_MANAGER', ?, true)
@@ -317,10 +326,14 @@ class PostgresUiV1BeOpsStaffFixTest {
                 "eventType", "ACTUAL_RETURN_TO_SHIP", "actualAt", dep.plus(290, ChronoUnit.MINUTES).toString(),
                 "clientEventId", UUID.randomUUID().toString()), 422);
 
-        // Valid intermediate sequence: DISEMBARK -> RETURN_TO_SHIP -> DEPARTURE
+        // Valid intermediate sequence: DISEMBARK -> (DEPARTURE blocked while disembarked!) -> RETURN_TO_SHIP -> DEPARTURE
         expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop2Id + "/actual-events", staff1, Map.of(
                 "eventType", "ACTUAL_DISEMBARK", "actualAt", dep.plus(270, ChronoUnit.MINUTES).toString(),
                 "clientEventId", UUID.randomUUID().toString()), 201);
+        // R01: Cannot depart after ACTUAL_DISEMBARK without ACTUAL_RETURN_TO_SHIP -> 422
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop2Id + "/actual-events", staff1, Map.of(
+                "eventType", "ACTUAL_DEPARTURE", "actualAt", dep.plus(360, ChronoUnit.MINUTES).toString(),
+                "clientEventId", UUID.randomUUID().toString()), 422);
         expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop2Id + "/actual-events", staff1, Map.of(
                 "eventType", "ACTUAL_RETURN_TO_SHIP", "actualAt", dep.plus(330, ChronoUnit.MINUTES).toString(),
                 "clientEventId", UUID.randomUUID().toString()), 201);
@@ -334,6 +347,19 @@ class PostgresUiV1BeOpsStaffFixTest {
                 "supersedesEventId", arr2Id.toString(), "correctionReason", "Bridge log confirmed 3m later",
                 "clientEventId", UUID.randomUUID().toString()), 201);
         assertThat(corr2.path("eventVersion").asInt()).isEqualTo(2);
+
+        // R01: Intermediate port (seq==3) WITHOUT disembark:
+        // Inter-stop chronology rejects arrival earlier than stop2 departure -> 422
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop3Id + "/actual-events", staff1, Map.of(
+                "eventType", "ACTUAL_ARRIVAL", "actualAt", dep.plus(350, ChronoUnit.MINUTES).toString(),
+                "clientEventId", UUID.randomUUID().toString()), 422);
+        // Valid ARRIVAL -> DEPARTURE directly when no passengers disembark -> 201 / 201
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop3Id + "/actual-events", staff1, Map.of(
+                "eventType", "ACTUAL_ARRIVAL", "actualAt", dep.plus(600, ChronoUnit.MINUTES).toString(),
+                "clientEventId", UUID.randomUUID().toString()), 201);
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop3Id + "/actual-events", staff1, Map.of(
+                "eventType", "ACTUAL_DEPARTURE", "actualAt", dep.plus(720, ChronoUnit.MINUTES).toString(),
+                "clientEventId", UUID.randomUUID().toString()), 201);
 
         // === BE-04 Handoff: Reassign STAFF_MANAGER from staff1 to staff2 ===
         JsonNode assign2 = expect("PUT", "/api/cruises/" + cruiseId + "/manager", ops, Map.of(
@@ -361,15 +387,15 @@ class PostgresUiV1BeOpsStaffFixTest {
         assertThat(sawRevokedStaff1WithUsername).isTrue();
 
         // Old manager staff1 immediately loses write access (403); new manager staff2 gains write access!
-        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop3Id + "/actual-events", staff1, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop4Id + "/actual-events", staff1, Map.of(
                 "eventType", "ACTUAL_ARRIVAL", "actualAt", now.minus(10, ChronoUnit.MINUTES).toString(),
                 "clientEventId", UUID.randomUUID().toString()), 403);
 
-        // 3) Final port (seq==3): staff2 records ACTUAL_ARRIVAL -> 201; ACTUAL_DEPARTURE rejected -> 422
-        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop3Id + "/actual-events", staff2, Map.of(
+        // 3) Final port (seq==4): staff2 records ACTUAL_ARRIVAL -> 201; ACTUAL_DEPARTURE rejected -> 422
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop4Id + "/actual-events", staff2, Map.of(
                 "eventType", "ACTUAL_ARRIVAL", "actualAt", now.minus(10, ChronoUnit.MINUTES).toString(),
                 "clientEventId", UUID.randomUUID().toString()), 201);
-        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop3Id + "/actual-events", staff2, Map.of(
+        expect("POST", "/api/cruises/" + cruiseId + "/stops/" + stop4Id + "/actual-events", staff2, Map.of(
                 "eventType", "ACTUAL_DEPARTURE", "actualAt", now.minus(5, ChronoUnit.MINUTES).toString(),
                 "clientEventId", UUID.randomUUID().toString()), 422);
 
@@ -377,6 +403,18 @@ class PostgresUiV1BeOpsStaffFixTest {
         String statusAfterFinalArr = jdbc.queryForObject(
                 "SELECT status FROM casms_core.cruise WHERE id = ?", String.class, cruiseId);
         assertThat(statusAfterFinalArr).isEqualTo("IN_PROGRESS");
+
+        // === R02: Preview blocked (409) when offline sync is CLOSED; read history still allowed (200) ===
+        new TransactionTemplate(tx).executeWithoutResult(s -> jdbc.update("""
+                INSERT INTO casms_core.cruise_sync_state(cruise_id, sync_status, closed_at, closed_by)
+                VALUES (?, 'CLOSED', now(), ?)
+                ON CONFLICT (cruise_id) DO UPDATE SET sync_status = 'CLOSED', closed_at = now(), closed_by = EXCLUDED.closed_by
+                """, cruiseId, ops.id()));
+        expect("POST", "/api/cruises/" + cruiseId + "/operational-estimates/preview", staff2, Map.of(
+                "targetStopId", stop4Id.toString(), "delayDeltaMinutes", 10,
+                "baseRevision", 0, "publicSafeReason", "Sync closed preview must fail"), 409);
+        expect("GET", "/api/cruises/" + cruiseId + "/operational-timeline", staff2, null, 200);
+        expect("GET", "/api/cruises/" + cruiseId + "/actual-itinerary", staff2, null, 200);
     }
 
     // --- Helpers ---
