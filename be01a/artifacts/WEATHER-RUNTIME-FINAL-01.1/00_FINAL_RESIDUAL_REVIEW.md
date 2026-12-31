@@ -1,0 +1,17 @@
+# CASMS — Weather Runtime Final Residual Review (`00_FINAL_RESIDUAL_REVIEW`)
+
+- **Repository:** `ShiroSs00/CASMS_Backend`
+- **PR:** `#164` (`feat/weather-runtime-readonly-audit`)
+- **Prior Audited HEAD:** `e4d1cfb842583c442370b37156383e166a99dd62`
+- **Updated SSM Document:** `infra/aws-ssm/CASMS-FleetReadOnlyAudit.json`
+- **New SSM Document SHA-256:** `327ed26f49b3676b96e43b6b18ef0cba13715ca51e751cfcb9e8ca047816a3bb`
+- **Backend Online Baseline:** Flyway `V52` (`9cedd7e78bb0b96f215be173ebc43ce5f1e7a1f3`) — zero Java/SQL/FE changes, zero DB reset, zero V52 redeploy.
+
+## Root Causes & Residual Fixes (R01 .. R04)
+
+| Residual | Root Cause Found in `e4d1cfb8` | Hardened Fix Applied |
+| :--- | :--- | :--- |
+| **R01 — Real Scheduler Freshness** | Earlier SQL counted all-time `weather_reference` rows without freshness window, eligible-stop join, or `cruise_schedule_revision` parity — allowing stale historical rows to pass. | Computed dynamic freshness window from validated `CASMS_WEATHER_MONITOR_INTERVAL_MS` (`ceil(interval/1000) + max(900, ceil(interval/3000))`; default 3h -> 4h / 14,400s). Joined `weather_reference` directly to active 7-day `eligible_stops` on `(cruise_id, cruise_port_id, cruise_schedule_revision = c.revision)` with `source_origin = 'SYSTEM_JOB'`, `triggered_by_actor_id IS NULL`, `fetched_at >= now() - make_interval(secs => fresh_sec)`, and `coalesce(valid_until, forecast_valid_at) >= now() - interval '6 hours'`. Separated `latest_auto_run_at`, `latest_auto_available_at`, `MANUAL_REFS`, `STALE_AUTO_REFS`, and `MISSING_COORDS_STOPS`. |
+| **R02 — True Container Open-Meteo Probe & Strict Env Validation** | Earlier probe silently fell back from container to EC2 host `curl` (treating host HTTP 200 as container connectivity), used `|| echo '000'` which could concatenate `000000`, did not validate JSON `"hourly"` payload, and did not validate boolean/interval env formats or distinguish unset defaults vs runtime env. | Added explicit `OPEN_METEO_PROBE_SOURCE` (`CONTAINER` / `HOST_ONLY` / `NOT_AVAILABLE`); `HOST_ONLY` HTTP 200 now fails closed to `RUNTIME_NOT_VERIFIED` (never `PASS`). Normalized `curl` exit code + 3-digit HTTP status + `"hourly"` JSON payload check (`PAYLOAD_OK=true|false`). Validated only the 4 allowlisted weather keys with explicit `SOURCE_DEFAULT_UNSET` / `RUNTIME_ENV` / `RUNTIME_ENV_INVALID` provenance; invalid boolean or interval sets `WEATHER_CONFIG_VALID=false` -> `RUNTIME_NOT_VERIFIED`. Zero secrets or full env printed. |
+| **R03 — Zero Silent `0\|0\|0` Fallback & Standardized Verdicts** | Earlier script used `${WEATHER_COUNTS:-0|0|0}`, which could silently mask SQL failures or malformed output as `NO_ELIGIBLE_CRUISES`. | Removed `0|0|0` fallback completely. Captured SQL exit codes (`W_DETAIL_RC`, `W_TELEMETRY_RC`) and enforced strict 7-field integer regex. Any SQL error, missing/malformed telemetry, or invalid config emits `WEATHER_TELEMETRY_VALID=false` -> `RUNTIME_NOT_VERIFIED`. Emitted compact final `=== CASMS WEATHER RUNTIME VERDICT SUMMARY ===` block at the tail of stdout so SSM never truncates the verdict. |
+| **R04 — Targeted Regression Coverage** | `scripts/test-fleet-backup-audit.sh` previously had no weather verdict regression cases. | Updated mock `docker`, `curl`, and `psql` in `scripts/test-fleet-backup-audit.sh` and added 14 weather assertions (`W01..W10`), passing **25/25** on Linux (`python:3.12-slim`) with zero Java/Maven re-runs. |
