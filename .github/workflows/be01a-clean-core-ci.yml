@@ -270,13 +270,14 @@ jobs:
         run: |
           set -euo pipefail
           sh -n scripts/init-clean-core-db.sh
-          for s in scripts/lib-ops-guard.sh scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh scripts/test-deploy-01c-regression.sh scripts/test-fleet-backup-audit.sh scripts/test-reset-hardening.sh; do
+          for s in scripts/lib-ops-guard.sh scripts/deploy.sh scripts/preserve-legacy-checkpoint.sh scripts/provision-clean-core.sh scripts/restore-clean-core-db.sh scripts/verify-clean-core-db.sh scripts/rollback-clean-core.sh scripts/reset-demo-data.sh scripts/test-deploy-01c-regression.sh scripts/test-fleet-backup-audit.sh scripts/test-reset-hardening.sh scripts/test-weather-activation.sh; do
             test -x "$s"
             bash -n "$s"
           done
           bash scripts/test-deploy-01c-regression.sh --fast
           bash scripts/test-fleet-backup-audit.sh
           bash scripts/test-reset-hardening.sh
+          bash scripts/test-weather-activation.sh
           echo "Verified all deployment scripts, Compose contract & R09 regression checks"
 
       - name: Upload sanitized Surefire test reports
