@@ -790,8 +790,9 @@ class WeatherMonitoringService {
         String rationale = text(body.rationale(), 1000);
 
         var existing = store.one("""
-                SELECT id, cruise_id, alert_status, alert_revision, review_priority, material_hash,
-                       affected_starts_at, affected_ends_at
+                SELECT id, cruise_id, cruise_port_id, cruise_leg_id, weather_reference_id,
+                       hazard_type, reason, alert_status, alert_revision, review_priority,
+                       material_hash, affected_starts_at, affected_ends_at
                 FROM casms_core.weather_alert WHERE id = ? FOR UPDATE
                 """, alertId);
         int curRev = integer(existing, "alert_revision");
@@ -804,11 +805,31 @@ class WeatherMonitoringService {
             throw error(CONFLICT);
         }
         Instant now = clock.now();
+        UUID cruiseId = uuid(existing, "cruise_id");
         String nextStatus = "OPEN".equals(curStatus) || "REVIEW_REQUIRED".equals(curStatus)
                 ? "ACKNOWLEDGED" : curStatus;
+        String rawImpact = string(existing, "reason");
+        if (rawImpact == null || rawImpact.isBlank()) {
+            String hz = string(existing, "hazard_type");
+            rawImpact = (hz == null || hz.isBlank()) ? "Cảnh báo thời tiết" : hz;
+        }
+        String observedImpact = rawImpact.trim();
+        if (observedImpact.length() > 1000) {
+            observedImpact = observedImpact.substring(0, 1000);
+        }
+        UUID reviewId = UUID.randomUUID();
+        store.jdbc.update("""
+                INSERT INTO casms_core.weather_review(
+                    id, cruise_id, cruise_port_id, cruise_leg_id, offering_window_id, weather_reference_id,
+                    observed_impact, review_status, decision, reason, actor_id, actor_role, reviewed_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?, 'REVIEWED', ?, ?, ?, ?, ?)
+                """, reviewId, cruiseId, uuid(existing, "cruise_port_id"), uuid(existing, "cruise_leg_id"),
+                uuid(existing, "weather_reference_id"), observedImpact, decision, rationale,
+                actor.id(), actor.role().name(), Timestamp.from(now));
         store.jdbc.update("""
                 UPDATE casms_core.weather_alert
                 SET alert_status = ?,
+                    linked_review_id = ?,
                     review_decision = ?,
                     review_rationale = ?,
                     reviewed_by = ?,
@@ -818,9 +839,9 @@ class WeatherMonitoringService {
                     acknowledged_at = coalesce(acknowledged_at, ?),
                     updated_at = ?
                 WHERE id = ?
-                """, nextStatus, decision, rationale, actor.id(), Timestamp.from(now), curRev,
+                """, nextStatus, reviewId, decision, rationale, actor.id(), Timestamp.from(now), curRev,
                 actor.id(), Timestamp.from(now), Timestamp.from(now), alertId);
-        appendHistory(alertId, uuid(existing, "cruise_id"), curRev, "REVIEWED", nextStatus,
+        appendHistory(alertId, cruiseId, curRev, "REVIEWED", nextStatus,
                 string(existing, "review_priority"), string(existing, "material_hash"),
                 instant(existing, "affected_starts_at"), instant(existing, "affected_ends_at"),
                 actor.id(), decision + ": " + rationale, now);

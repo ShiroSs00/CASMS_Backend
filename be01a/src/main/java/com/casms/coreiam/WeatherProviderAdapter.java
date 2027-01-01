@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -38,7 +39,9 @@ import org.springframework.stereotype.Component;
 class WeatherProviderAdapter {
     static final String PROVIDER_NAME = "OPEN_METEO_MARINE_FORECAST";
     static final long FORECAST_HORIZON_DAYS = 7L;
+    static final int OPEN_METEO_FORECAST_DAYS = 8;
     static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final DateTimeFormatter VN_TIME_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
 
     private static final List<String> MARINE_FIELDS = List.of("wave_height", "wave_direction", "wave_period");
     private static final List<String> FORECAST_FIELDS = List.of(
@@ -121,11 +124,11 @@ class WeatherProviderAdapter {
         String locKey = latitude.stripTrailingZeros().toPlainString() + "," + longitude.stripTrailingZeros().toPlainString();
         String marineUrl = "https://marine-api.open-meteo.com/v1/marine?latitude=" + latitude
                 + "&longitude=" + longitude
-                + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+                + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh&forecast_days=" + OPEN_METEO_FORECAST_DAYS;
         String forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + latitude
                 + "&longitude=" + longitude
                 + "&hourly=precipitation,rain,showers,weather_code,wind_speed_10m,wind_gusts_10m,visibility"
-                + "&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+                + "&timezone=Asia%2FHo_Chi_Minh&forecast_days=" + OPEN_METEO_FORECAST_DAYS;
 
         CachedSourcePayload marine = fetchOrUseCache(marineCache, locKey, marineUrl, "Open-Meteo Marine", now);
         CachedSourcePayload forecast = fetchOrUseCache(forecastCache, locKey, forecastUrl, "Open-Meteo Forecast", now);
@@ -182,6 +185,7 @@ class WeatherProviderAdapter {
         if (upstreamWarnings != null) warnings.addAll(upstreamWarnings);
 
         Instant targetHour = truncateToVnHour(validAt);
+        String formattedHour = VN_TIME_FMT.format(targetHour.atZone(VN_ZONE)) + " (Giờ VN)";
         Instant reportedIssuedAt = null;
         int marineExtracted = 0;
         int forecastExtracted = 0;
@@ -193,12 +197,12 @@ class WeatherProviderAdapter {
                 if (iss != null) reportedIssuedAt = iss;
                 int idx = findHourlyIndex(root, targetHour);
                 if (idx < 0) {
-                    warnings.add("Marine response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                    warnings.add("Dữ liệu hải văn không có mốc giờ khớp " + formattedHour + ".");
                 } else {
                     marineExtracted = extractFields(root, idx, MARINE_FIELDS, vals, units, warnings, "Marine");
                 }
             } catch (Exception ex) {
-                warnings.add("Marine JSON không hợp lệ: " + ex.getClass().getSimpleName());
+                warnings.add("Dữ liệu hải văn không hợp lệ: " + ex.getClass().getSimpleName());
             }
         }
 
@@ -209,7 +213,7 @@ class WeatherProviderAdapter {
                 if (iss != null && reportedIssuedAt == null) reportedIssuedAt = iss;
                 int idx = findHourlyIndex(root, targetHour);
                 if (idx < 0) {
-                    warnings.add("Forecast response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                    warnings.add("Dữ liệu thời tiết không có mốc giờ khớp " + formattedHour + ".");
                 } else {
                     forecastExtracted = extractFields(root, idx, FORECAST_FIELDS, vals, units, warnings, "Forecast");
                     if (vals.containsKey("precipitation") || vals.containsKey("rain") || vals.containsKey("showers")) {
@@ -217,27 +221,27 @@ class WeatherProviderAdapter {
                     }
                 }
             } catch (Exception ex) {
-                warnings.add("Forecast JSON không hợp lệ: " + ex.getClass().getSimpleName());
+                warnings.add("Dữ liệu thời tiết không hợp lệ: " + ex.getClass().getSimpleName());
             }
         }
 
         if (marineExtracted == 0 && forecastExtracted == 0) {
             String warn = warnings.isEmpty()
                     ? "Không có dữ liệu dự báo hợp lệ cho mốc thời gian yêu cầu."
-                    : String.join(" | ", warnings);
+                    : String.join("; ", warnings);
             return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, reportedIssuedAt, now,
                     Map.of(), Map.of(), warn);
         }
 
         if (marineExtracted == 0 || forecastExtracted == 0) {
-            warnings.add("Dữ liệu một phần (partial coverage): "
-                    + (marineExtracted > 0 ? "có Marine" : "thiếu Marine") + ", "
-                    + (forecastExtracted > 0 ? "có Forecast" : "thiếu Forecast") + ".");
+            warnings.add("Dữ liệu một phần: "
+                    + (marineExtracted > 0 ? "có dữ liệu hải văn" : "thiếu dữ liệu hải văn") + ", "
+                    + (forecastExtracted > 0 ? "có dữ liệu thời tiết" : "thiếu dữ liệu thời tiết") + ".");
         }
         if (reportedIssuedAt == null) {
             warnings.add("Nguồn không trả thời điểm phát hành mô hình (forecastIssuedAt=null; fetchedAt ghi nhận riêng).");
         }
-        String combinedWarn = warnings.isEmpty() ? null : String.join(" | ", warnings);
+        String combinedWarn = warnings.isEmpty() ? null : String.join("; ", warnings);
         return new ForecastResult(PROVIDER_NAME, "AVAILABLE", validAt, reportedIssuedAt, now,
                 Map.copyOf(vals), Map.copyOf(units), combinedWarn);
     }
