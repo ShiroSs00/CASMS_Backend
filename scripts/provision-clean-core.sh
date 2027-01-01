@@ -475,7 +475,7 @@ PYEOF
       if [ "$rb_ok" = "true" ]; then
         echo "WEATHER_ACTIVATION_ROLLBACK=COMPLETE" >&2
       else
-        local marker="${CHECKPOINT_DIR}/recovery-required.env"
+        local marker="${CHECKPOINT_DIR}/recovery-failed-enable-demo-weather-${W_TS}.report"
         cat > "$marker" <<EOF
 RECOVERY_REQUIRED=true
 OPERATION=enable-demo-weather
@@ -484,7 +484,7 @@ TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ENV_BACKUP=${ENV_BACKUP_FILE}
 EOF
         chmod 600 "$marker"
-        echo "ERROR: Rollback verification FAILED! Wrote fail-closed recovery marker '${marker}'." >&2
+        echo "ERROR: Rollback verification FAILED! Wrote fail-closed recovery report '${marker}'." >&2
       fi
       set -e
     fi

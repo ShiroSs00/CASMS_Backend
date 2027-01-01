@@ -11,7 +11,7 @@
 
 ```bash
 # 1. Fetch main & verify exact LF SHA-256:
-#    d5e4b5bc2d86088c7bd6ef55a3ccea50a47ff4fa43d98cf77b3cf89e372a2288
+#    15704975f073969eaffbb1e908848d380fc553b51388d5fc8a897ff1a04c38da
 git fetch origin main && git checkout origin/main -- infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json
 sha256sum infra/aws-ssm/CASMS-ProvisionCleanCoreDemo.json
 

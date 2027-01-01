@@ -256,18 +256,22 @@ run_prov "${d}" 1 "WA07_health_fail_auto_rollback" env \
 grep -q '^WEATHER_ACTIVATION_ROLLBACK=COMPLETE$' "${d}/out.log"
 grep -q '^CASMS_WEATHER_MONITOR_ENABLED=false$' "${d}/app/.env"
 grep -q '^CASMS_WEATHER_OPEN_METEO_ENABLED=false$' "${d}/app/.env"
-test ! -f "${d}/cp/recovery-required.env"
+if compgen -G "${d}/cp/recovery-failed-*.report" >/dev/null; then
+  echo "FAIL [WA07]: unexpected recovery-failed report written after clean rollback" >&2; exit 1
+fi
 echo "PASS [WA07B_rollback_restored_env_no_marker]"
 
-# WA08: Rollback fails -> recovery marker written and blocks subsequent run
+# WA08: Rollback fails -> canonical recovery-failed-*.report written and blocks subsequent run
 d="$(make_fixture WA08_rollback_fail "${BASE_DEMO_ENV}")"
 run_prov "${d}" 1 "WA08A_rollback_fail_writes_marker" env \
   CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_WEATHER CASMS_MAINTENANCE_ACKNOWLEDGED=YES \
   MOCK_FAIL_ALL_HEALTH=1 MOCK_FAIL_ROLLBACK_UP=1
-test -f "${d}/cp/recovery-required.env"
-grep -q '^RECOVERY_REQUIRED=true$' "${d}/cp/recovery-required.env"
+REC_REPORT="$(compgen -G "${d}/cp/recovery-failed-enable-demo-weather-*.report" | head -n1 || true)"
+test -n "${REC_REPORT}" && test -f "${REC_REPORT}"
+grep -q '^RECOVERY_REQUIRED=true$' "${REC_REPORT}"
 run_prov "${d}" 1 "WA08B_recovery_marker_blocks_next_run" env \
   CASMS_PROVISION_TARGET_ENV=demo CASMS_PROVISION_CONFIRMATION=ENABLE_DEMO_WEATHER CASMS_MAINTENANCE_ACKNOWLEDGED=YES
+grep -q 'Unresolved prior recovery failure report' "${d}/out.log"
 
 # WA09: Self-contained SSM Document path (D05: when EC2 does not have updated provision-clean-core.sh)
 d="$(make_fixture WA09_ssm_self_contained "${BASE_DEMO_ENV}")"
