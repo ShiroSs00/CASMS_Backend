@@ -437,8 +437,9 @@ class ReportingSettlementService {
         if (effectiveSupplier != null) { sql.append(" AND supplier_id = ?"); params.add(effectiveSupplier); }
         if (status != null && !status.isBlank()) { sql.append(" AND status = ?"); params.add(status.trim().toUpperCase(Locale.ROOT)); }
         sql.append(" ORDER BY created_at DESC, settlement_code");
-        return store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
-                .map(r -> loadSettlement(uuid(r, "id"))).toList();
+        List<UUID> ids = store.jdbc.queryForList(sql.toString(), params.toArray()).stream()
+                .map(r -> uuid(r, "id")).toList();
+        return loadSettlementsBatch(ids);
     }
 
     @Transactional(readOnly = true)
@@ -889,74 +890,106 @@ class ReportingSettlementService {
                         string(r, "unit"), longVal(r, "qty"))).toList();
 
         List<SupplierCruiseSummary> cruiseBreakdown = new ArrayList<>();
-        for (var c : cruiseRows) {
-            UUID cid = uuid(c, "id");
-            int cElig = countInt("""
-                    SELECT count(DISTINCT pe.booking_passenger_id)
-                    FROM casms_core.passenger_entitlement pe
-                    JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id
-                    JOIN casms_core.booking b ON b.id = pe.booking_id
-                    WHERE co.cruise_id = ? AND co.supplier_id = ? AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'
-                    """, cid, supplierId);
-            int cServ = usageBasis
-                    ? countInt("""
-                            SELECT count(DISTINCT sue.booking_passenger_id)
-                            FROM casms_core.service_usage_event sue
-                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
-                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at >= CAST(? AS timestamptz))
-                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at < CAST(? AS timestamptz))
-                            """, cid, supplierId, fromTs, fromTs, toTs, toTs)
-                    : countInt("""
-                            SELECT count(DISTINCT sue.booking_passenger_id)
-                            FROM casms_core.service_usage_event sue
-                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
-                            """, cid, supplierId);
-            int cAtt = usageBasis
-                    ? countInt("""
-                            SELECT count(DISTINCT aa.booking_passenger_id)
-                            FROM casms_core.activity_attendance aa
-                            JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
-                            WHERE aa.cruise_id = ? AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
-                              AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at >= CAST(? AS timestamptz))
-                              AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at < CAST(? AS timestamptz))
-                            """, cid, supplierId, fromTs, fromTs, toTs, toTs)
-                    : countInt("""
-                            SELECT count(DISTINCT aa.booking_passenger_id)
-                            FROM casms_core.activity_attendance aa
-                            JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id
-                            WHERE aa.cruise_id = ? AND co.supplier_id = ? AND aa.attendance_status = 'ATTENDED'
-                            """, cid, supplierId);
-            long cQty = usageBasis
-                    ? countLong("""
-                            SELECT coalesce(sum(sui.quantity), 0)
-                            FROM casms_core.service_usage_item sui
-                            JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
-                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
-                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at >= CAST(? AS timestamptz))
-                              AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at < CAST(? AS timestamptz))
-                            """, cid, supplierId, fromTs, fromTs, toTs, toTs)
-                    : countLong("""
-                            SELECT coalesce(sum(sui.quantity), 0)
-                            FROM casms_core.service_usage_item sui
-                            JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id
-                            JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id
-                            WHERE sue.cruise_id = ? AND co.supplier_id = ? AND sue.reversed = false
-                            """, cid, supplierId);
-            var cf = store.one("""
-                    SELECT coalesce(sum(bos.gross_total_vnd), 0) AS g,
-                           coalesce(sum(bos.commission_total_vnd), 0) AS cm,
-                           coalesce(sum(bos.supplier_payable_total_vnd), 0) AS p
-                    FROM casms_core.booking_offering_snapshot bos
-                    JOIN casms_core.booking b ON b.id = bos.booking_id
-                    WHERE b.cruise_id = ? AND b.booking_status = 'CONFIRMED' AND bos.supplier_id = ?
-                    """, cid, supplierId);
-            cruiseBreakdown.add(new SupplierCruiseSummary(
-                    cid, string(c, "code"), string(c, "status"),
-                    cElig, cServ, ratioPct(cServ, cElig), cAtt, cQty,
-                    longVal(cf, "g"), longVal(cf, "cm"), longVal(cf, "p")));
+        if (!cruiseIds.isEmpty()) {
+            String inC = String.join(", ", Collections.nCopies(cruiseIds.size(), "?"));
+            Object[] baseArgs = new Object[1 + cruiseIds.size()];
+            baseArgs[0] = supplierId;
+            for (int i = 0; i < cruiseIds.size(); i++) baseArgs[1 + i] = cruiseIds.get(i);
+
+            Map<UUID, Integer> eligByCruise = new HashMap<>();
+            for (var r : store.jdbc.queryForList(
+                    "SELECT co.cruise_id, count(DISTINCT pe.booking_passenger_id) AS cnt"
+                    + " FROM casms_core.passenger_entitlement pe"
+                    + " JOIN casms_core.cruise_offering co ON co.id = pe.cruise_offering_id"
+                    + " JOIN casms_core.booking b ON b.id = pe.booking_id"
+                    + " WHERE co.supplier_id = ? AND co.cruise_id IN (" + inC + ")"
+                    + " AND pe.status = 'ACTIVE' AND b.booking_status = 'CONFIRMED'"
+                    + " GROUP BY co.cruise_id", baseArgs)) {
+                eligByCruise.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
+            }
+
+            Object[] timedArgs;
+            if (usageBasis) {
+                timedArgs = new Object[1 + cruiseIds.size() + 4];
+                timedArgs[0] = supplierId;
+                for (int i = 0; i < cruiseIds.size(); i++) timedArgs[1 + i] = cruiseIds.get(i);
+                int off = 1 + cruiseIds.size();
+                timedArgs[off] = fromTs;
+                timedArgs[off + 1] = fromTs;
+                timedArgs[off + 2] = toTs;
+                timedArgs[off + 3] = toTs;
+            } else {
+                timedArgs = baseArgs;
+            }
+            String usageTimeFilter = usageBasis
+                    ? " AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at >= CAST(? AS timestamptz))"
+                      + " AND (CAST(? AS timestamptz) IS NULL OR sue.occurred_at < CAST(? AS timestamptz))"
+                    : "";
+            String attTimeFilter = usageBasis
+                    ? " AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at >= CAST(? AS timestamptz))"
+                      + " AND (CAST(? AS timestamptz) IS NULL OR aa.occurred_at < CAST(? AS timestamptz))"
+                    : "";
+
+            Map<UUID, Integer> servByCruise = new HashMap<>();
+            for (var r : store.jdbc.queryForList(
+                    "SELECT sue.cruise_id, count(DISTINCT sue.booking_passenger_id) AS cnt"
+                    + " FROM casms_core.service_usage_event sue"
+                    + " JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id"
+                    + " WHERE co.supplier_id = ? AND sue.cruise_id IN (" + inC + ") AND sue.reversed = false"
+                    + usageTimeFilter
+                    + " GROUP BY sue.cruise_id", timedArgs)) {
+                servByCruise.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
+            }
+
+            Map<UUID, Integer> attByCruise = new HashMap<>();
+            for (var r : store.jdbc.queryForList(
+                    "SELECT aa.cruise_id, count(DISTINCT aa.booking_passenger_id) AS cnt"
+                    + " FROM casms_core.activity_attendance aa"
+                    + " JOIN casms_core.cruise_offering co ON co.id = aa.cruise_offering_id"
+                    + " WHERE co.supplier_id = ? AND aa.cruise_id IN (" + inC + ") AND aa.attendance_status = 'ATTENDED'"
+                    + attTimeFilter
+                    + " GROUP BY aa.cruise_id", timedArgs)) {
+                attByCruise.put(uuid(r, "cruise_id"), intVal(r, "cnt"));
+            }
+
+            Map<UUID, Long> qtyByCruise = new HashMap<>();
+            for (var r : store.jdbc.queryForList(
+                    "SELECT sue.cruise_id, coalesce(sum(sui.quantity), 0) AS qty"
+                    + " FROM casms_core.service_usage_item sui"
+                    + " JOIN casms_core.service_usage_event sue ON sue.id = sui.usage_event_id"
+                    + " JOIN casms_core.cruise_offering co ON co.id = sue.cruise_offering_id"
+                    + " WHERE co.supplier_id = ? AND sue.cruise_id IN (" + inC + ") AND sue.reversed = false"
+                    + usageTimeFilter
+                    + " GROUP BY sue.cruise_id", timedArgs)) {
+                qtyByCruise.put(uuid(r, "cruise_id"), longVal(r, "qty"));
+            }
+
+            Map<UUID, long[]> finByCruise = new HashMap<>();
+            for (var r : store.jdbc.queryForList(
+                    "SELECT b.cruise_id,"
+                    + " coalesce(sum(bos.gross_total_vnd), 0) AS g,"
+                    + " coalesce(sum(bos.commission_total_vnd), 0) AS cm,"
+                    + " coalesce(sum(bos.supplier_payable_total_vnd), 0) AS p"
+                    + " FROM casms_core.booking_offering_snapshot bos"
+                    + " JOIN casms_core.booking b ON b.id = bos.booking_id"
+                    + " WHERE bos.supplier_id = ? AND b.cruise_id IN (" + inC + ") AND b.booking_status = 'CONFIRMED'"
+                    + " GROUP BY b.cruise_id", baseArgs)) {
+                finByCruise.put(uuid(r, "cruise_id"),
+                        new long[]{longVal(r, "g"), longVal(r, "cm"), longVal(r, "p")});
+            }
+
+            for (var c : cruiseRows) {
+                UUID cid = uuid(c, "id");
+                int cElig = eligByCruise.getOrDefault(cid, 0);
+                int cServ = servByCruise.getOrDefault(cid, 0);
+                int cAtt = attByCruise.getOrDefault(cid, 0);
+                long cQty = qtyByCruise.getOrDefault(cid, 0L);
+                long[] cf = finByCruise.getOrDefault(cid, new long[]{0L, 0L, 0L});
+                cruiseBreakdown.add(new SupplierCruiseSummary(
+                        cid, string(c, "code"), string(c, "status"),
+                        cElig, cServ, ratioPct(cServ, cElig), cAtt, cQty,
+                        cf[0], cf[1], cf[2]));
+            }
         }
 
         List<SupplierObligationGrain> grains = usageBasis
@@ -2590,6 +2623,45 @@ class ReportingSettlementService {
     // Helpers
     // ========================================================================
 
+    private List<SupplierSettlementView> loadSettlementsBatch(List<UUID> ids) {
+        if (ids.isEmpty()) return List.of();
+        String inIds = String.join(", ", Collections.nCopies(ids.size(), "?"));
+        Object[] args = ids.toArray();
+        Map<UUID, Map<String, Object>> headerById = new HashMap<>();
+        for (var r : store.jdbc.queryForList("""
+                SELECT ss.*, sup.name AS supplier_name, c.code AS cruise_code
+                FROM casms_core.supplier_settlement ss
+                LEFT JOIN casms_core.supplier sup ON sup.id = ss.supplier_id
+                LEFT JOIN casms_core.cruise c ON c.id = ss.cruise_id
+                WHERE ss.id IN (""" + inIds + ")", args)) {
+            headerById.put(uuid(r, "id"), r);
+        }
+        Map<UUID, List<SettlementLineView>> linesBySettlement = new HashMap<>();
+        for (var r : store.jdbc.queryForList(
+                "SELECT * FROM casms_core.supplier_settlement_line WHERE settlement_id IN (" + inIds + ") ORDER BY created_at, id", args)) {
+            linesBySettlement.computeIfAbsent(uuid(r, "settlement_id"), k -> new ArrayList<>())
+                    .add(toSettlementLineView(r));
+        }
+        Map<UUID, List<SettlementPaymentView>> paymentsBySettlement = new HashMap<>();
+        for (var r : store.jdbc.queryForList(
+                "SELECT * FROM casms_core.supplier_settlement_payment WHERE settlement_id IN (" + inIds + ") ORDER BY payment_date, recorded_at", args)) {
+            paymentsBySettlement.computeIfAbsent(uuid(r, "settlement_id"), k -> new ArrayList<>())
+                    .add(toSettlementPaymentView(r));
+        }
+        LocalDate todayVn = clock.now().atZone(VN_ZONE).toLocalDate();
+        List<SupplierSettlementView> out = new ArrayList<>(ids.size());
+        for (UUID id : ids) {
+            var s = headerById.get(id);
+            if (s != null) {
+                out.add(buildSettlementView(id, s,
+                        linesBySettlement.getOrDefault(id, List.of()),
+                        paymentsBySettlement.getOrDefault(id, List.of()),
+                        todayVn));
+            }
+        }
+        return out;
+    }
+
     private SupplierSettlementView loadSettlement(UUID id) {
         var s = store.one("""
                 SELECT ss.*, sup.name AS supplier_name, c.code AS cruise_code
@@ -2600,18 +2672,32 @@ class ReportingSettlementService {
                 """, id);
         var lines = store.jdbc.queryForList(
                 "SELECT * FROM casms_core.supplier_settlement_line WHERE settlement_id = ? ORDER BY created_at, id", id)
-                .stream().map(r -> new SettlementLineView(
-                        uuid(r, "id"), string(r, "source_type"), uuid(r, "source_ref_id"), string(r, "description"),
-                        longVal(r, "gross_vnd"), longVal(r, "commission_vnd"), longVal(r, "payable_vnd"),
-                        string(r, "adjustment_reason"), uuid(r, "created_by"), instant(r, "created_at")
-                )).toList();
+                .stream().map(this::toSettlementLineView).toList();
         var payments = store.jdbc.queryForList(
                 "SELECT * FROM casms_core.supplier_settlement_payment WHERE settlement_id = ? ORDER BY payment_date, recorded_at", id)
-                .stream().map(r -> new SettlementPaymentView(
-                        uuid(r, "id"), uuid(r, "client_payment_id"), longVal(r, "amount_vnd"),
-                        ((Date) r.get("payment_date")).toLocalDate(), string(r, "evidence_ref"),
-                        string(r, "note"), uuid(r, "recorded_by"), instant(r, "recorded_at")
-                )).toList();
+                .stream().map(this::toSettlementPaymentView).toList();
+        LocalDate todayVn = clock.now().atZone(VN_ZONE).toLocalDate();
+        return buildSettlementView(id, s, lines, payments, todayVn);
+    }
+
+    private SettlementLineView toSettlementLineView(Map<String, Object> r) {
+        return new SettlementLineView(
+                uuid(r, "id"), string(r, "source_type"), uuid(r, "source_ref_id"), string(r, "description"),
+                longVal(r, "gross_vnd"), longVal(r, "commission_vnd"), longVal(r, "payable_vnd"),
+                string(r, "adjustment_reason"), uuid(r, "created_by"), instant(r, "created_at"));
+    }
+
+    private SettlementPaymentView toSettlementPaymentView(Map<String, Object> r) {
+        return new SettlementPaymentView(
+                uuid(r, "id"), uuid(r, "client_payment_id"), longVal(r, "amount_vnd"),
+                ((Date) r.get("payment_date")).toLocalDate(), string(r, "evidence_ref"),
+                string(r, "note"), uuid(r, "recorded_by"), instant(r, "recorded_at"));
+    }
+
+    private SupplierSettlementView buildSettlementView(UUID id, Map<String, Object> s,
+                                                       List<SettlementLineView> lines,
+                                                       List<SettlementPaymentView> payments,
+                                                       LocalDate todayVn) {
         long approved = longVal(s, "approved_amount_vnd");
         long paid = payments.stream().mapToLong(SettlementPaymentView::amountVnd).sum();
         long out = Math.max(0L, approved - paid);
@@ -2643,7 +2729,6 @@ class ReportingSettlementService {
             canPay = false;
         }
         LocalDate dueDate = s.get("due_date") instanceof Date d ? d.toLocalDate() : null;
-        LocalDate todayVn = clock.now().atZone(VN_ZONE).toLocalDate();
         DueDateEvaluation dueEval = evaluateDueDate(st, out, dueDate, todayVn);
         return new SupplierSettlementView(
                 id, string(s, "settlement_code"), uuid(s, "cruise_id"), uuid(s, "supplier_id"),
