@@ -8,6 +8,9 @@ set -euo pipefail
 #   --mode=prepare-demo-cutover: Guarded .env-only demo safety prep (sets ONLY
 #                                COREIAM_SEPAY_ENABLED=false & COREIAM_NOTIFICATIONS_MODE=FAIL_CLOSED;
 #                                requires verified backup proof + maintenance ack; zero DB/BE changes)
+#   --mode=enable-demo-weather : Guarded .env + backend-only recreate to enable weather monitoring
+#                                (sets ONLY CASMS_WEATHER_MONITOR_ENABLED=true &
+#                                CASMS_WEATHER_OPEN_METEO_ENABLED=true; preserves email/SePay/SMTP/OTP/DB)
 #   --mode=init                : Explicit first-time demo env & DATA-03 V47 HF03 provisioning
 #   --mode=resume              : Safely resumes interrupted provisioning without regenerating
 #                                valid secrets or overwriting an already-valid Clean Core DB
@@ -38,10 +41,10 @@ LEGACY_REVOKED_HISTORICAL_KEY_ID="DEMO-F4-HISTORICAL-ED25519"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/provision-clean-core.sh --mode=<preflight|prepare-demo-cutover|init|resume|stage-candidate|verify> [options]
+Usage: scripts/provision-clean-core.sh --mode=<preflight|prepare-demo-cutover|enable-demo-weather|init|resume|stage-candidate|verify> [options]
 
 Options:
-  --mode <mode>        preflight | prepare-demo-cutover | init | resume | stage-candidate | verify (default: preflight)
+  --mode <mode>        preflight | prepare-demo-cutover | enable-demo-weather | init | resume | stage-candidate | verify (default: preflight)
   --env-file <path>    Path to Clean Core .env file (default: <APP_DIR>/.env)
   --compose-file <p>   Path to docker-compose.yml (default: <APP_DIR>/docker-compose.yml)
   --dump-file <path>   Path to CASMS_DATA03_V47_HF03_FINAL.dump
@@ -80,8 +83,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$MODE" in
-  preflight|prepare-demo-cutover|init|resume|stage-candidate|verify) ;;
-  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|prepare-demo-cutover|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
+  preflight|prepare-demo-cutover|enable-demo-weather|init|resume|stage-candidate|verify) ;;
+  *) echo "ERROR: Invalid mode '${MODE}' (expected preflight|prepare-demo-cutover|enable-demo-weather|init|resume|stage-candidate|verify)." >&2; exit 1 ;;
 esac
 
 cd "$APP_DIR"
@@ -332,6 +335,510 @@ if [ "$MODE" = "verify" ]; then
   validate_clean_core_env "$ENV_FILE" "NO"
   bash "${SCRIPT_DIR}/verify-clean-core-db.sh" --mode=update "$DB_CONTAINER"
   echo "=== PROVISIONING VERIFICATION PASSED ==="
+  exit 0
+fi
+
+# ==============================================================================
+# MODE: enable-demo-weather (WEATHER-ACTIVATE-01: guarded .env + backend-only recreate)
+# - Sets ONLY CASMS_WEATHER_MONITOR_ENABLED=true & CASMS_WEATHER_OPEN_METEO_ENABLED=true.
+# - Preserves CASMS_WEATHER_ALERT_EMAIL_ENABLED=false, SePay, SMTP, OTP, datasource, credentials.
+# - Recreates ONLY casms-backend with existing image (--no-deps --no-build --force-recreate).
+# - Never restarts casms-db, never rebuilds image, auto-rolls back on failure.
+# ==============================================================================
+run_clean_compose_cmd() {
+  (
+    while IFS= read -r v; do
+      case "$v" in
+        COREIAM_*|SPRING_*|CASMS_WEATHER_*|POSTGRES_*|APP_VERSION|COMPOSE_PROJECT_NAME|COMPOSE_FILE|COMPOSE_PROFILES|CASMS_HOST_PORT)
+          unset "$v"
+          ;;
+      esac
+    done < <(compgen -e)
+    docker compose "$@"
+  )
+}
+
+run_clean_compose_up_backend() {
+  local project="$1"
+  local service="$2"
+  local override_file="${3:-}"
+  if [ -n "$override_file" ]; then
+    run_clean_compose_cmd -p "$project" -f "$COMPOSE_FILE" -f "$override_file" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$service"
+  else
+    run_clean_compose_cmd -p "$project" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" up -d --no-deps --no-build --force-recreate "$service"
+  fi
+}
+
+if [ "$MODE" = "enable-demo-weather" ]; then
+  umask 077
+  echo "=== CASMS Clean Core Enable Demo Weather (2 flags + backend-only recreate) ==="
+  if [ "${CASMS_PROVISION_TARGET_ENV:-}" != "demo" ]; then
+    echo "ERROR: Refusing enable-demo-weather — CASMS_PROVISION_TARGET_ENV must be 'demo'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_PROVISION_CONFIRMATION:-}" != "ENABLE_DEMO_WEATHER" ]; then
+    echo "ERROR: Refusing enable-demo-weather — CASMS_PROVISION_CONFIRMATION must equal 'ENABLE_DEMO_WEATHER'." >&2
+    exit 1
+  fi
+  if [ "${CASMS_MAINTENANCE_ACKNOWLEDGED:-}" != "YES" ]; then
+    echo "ERROR: Refusing enable-demo-weather — CASMS_MAINTENANCE_ACKNOWLEDGED must be 'YES'." >&2
+    exit 1
+  fi
+
+  if [ -n "${CASMS_CHECKPOINT_DIR:-}" ]; then
+    CHECKPOINT_DIR="$CASMS_CHECKPOINT_DIR"
+  elif mkdir -p /var/backups/casms/cutover-checkpoint >/dev/null 2>&1 && [ -w /var/backups/casms/cutover-checkpoint ]; then
+    CHECKPOINT_DIR="/var/backups/casms/cutover-checkpoint"
+  else
+    CHECKPOINT_DIR="${HOME}/.casms-checkpoints"
+  fi
+  mkdir -p "$CHECKPOINT_DIR" "${CHECKPOINT_DIR}/env-backups"
+  chmod 700 "$CHECKPOINT_DIR" "${CHECKPOINT_DIR}/env-backups"
+
+  OPS_LOCK_DIR="${CASMS_OPS_LOCK_DIR:-${CHECKPOINT_DIR}/casms-ops.lock}"
+  if ! mkdir "$OPS_LOCK_DIR" 2>/dev/null; then
+    LOCK_HOLDER="$(cat "${OPS_LOCK_DIR}/owner" 2>/dev/null || echo unknown)"
+    echo "ERROR: Concurrent CASMS operation in progress (lock '${OPS_LOCK_DIR}' held by: ${LOCK_HOLDER}). Aborting enable-demo-weather." >&2
+    exit 1
+  fi
+  printf 'provision-enable-demo-weather pid=%s started=%s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "${OPS_LOCK_DIR}/owner"
+
+  W_TS="$(date -u +%Y%m%d_%H%M%S)"
+  ENV_BACKUP_FILE="${CHECKPOINT_DIR}/env-backups/env_before_enable_demo_weather_${W_TS}.env"
+  TMP_W_ENV="${ENV_FILE}.weather.${W_TS}.$$"
+  TMP_RB_OVERRIDE="${CHECKPOINT_DIR}/rollback-image-override-${W_TS}.$$.yml"
+  ENV_MODIFIED="false"
+  BACKEND_CONTAINER="${CASMS_BACKEND_CONTAINER:-casms-backend}"
+  BACKEND_SERVICE="casms-backend"
+  COMPOSE_PROJECT=""
+  HOST_PORT="8080"
+  HEALTH_WAIT_SEC="${CASMS_WEATHER_HEALTH_WAIT_SECONDS:-90}"
+  PUBLIC_API_URL="${CASMS_PUBLIC_API_URL:-https://fcraft.io.vn/api/public/cruises}"
+  BEFORE_ENV_SHA=""
+  BEFORE_IMAGE_ID=""
+  BEFORE_DB_NAME=""
+  BEFORE_JDBC_URL=""
+  BEFORE_W_MON=""
+  BEFORE_W_OM=""
+  BEFORE_W_EM=""
+  BEFORE_SEPAY=""
+  BEFORE_NOTIF=""
+  BEFORE_OOS_DIGEST=""
+
+  verify_active_db_v52() {
+    local target_db="$1"
+    local fw_check fw_max fw_failed tbl_count
+    fw_check="$(docker exec "$DB_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d "$target_db" -tA -F '|' -c "
+      SELECT
+        (SELECT coalesce(max(version::int), 0) FROM public.flyway_schema_history WHERE success = true AND version ~ '^[0-9]+$'),
+        (SELECT count(*) FROM public.flyway_schema_history WHERE NOT success),
+        (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'casms_core' AND table_type = 'BASE TABLE');
+    " 2>/dev/null | tr -d '\r' | tail -n 1)"
+    IFS='|' read -r fw_max fw_failed tbl_count <<< "$fw_check"
+    if [ "${fw_max:-0}" -ne 52 ] || [ "${fw_failed:-1}" -ne 0 ] || [ "${tbl_count:-0}" -ne 107 ]; then
+      echo "ERROR: Active DB Flyway/schema gate failed (flyway_max=${fw_max:-?}, failed=${fw_failed:-?}, tables=${tbl_count:-?}; expected EXACTLY V52, 0 failed, 107 tables)." >&2
+      return 1
+    fi
+    return 0
+  }
+
+  wait_backend_healthy() {
+    local deadline=$((SECONDS + HEALTH_WAIT_SEC))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      local st
+      st="$(docker inspect --type container -f '{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}healthy{{end}}' "$BACKEND_CONTAINER" 2>/dev/null || echo 'false|missing')"
+      if [ "$st" = "true|healthy" ]; then
+        local code
+        code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${HOST_PORT}/api/public/cruises" 2>/dev/null || echo '000')"
+        if [ "$code" = "200" ]; then
+          return 0
+        fi
+      fi
+      sleep 2
+    done
+    return 1
+  }
+
+  inspect_backend_snapshot() {
+    "$PYTHON_BIN" - "$(docker inspect --type container "$BACKEND_CONTAINER" 2>/dev/null || echo '[]')" <<'PYEOF'
+import hashlib, json, re, sys
+from urllib.parse import urlparse
+
+arr = json.loads(sys.argv[1])
+if not arr or not arr[0].get("State", {}).get("Running"):
+    sys.exit(1)
+c = arr[0]
+img = c.get("Image", "")
+labels = (c.get("Config", {}).get("Labels") or {})
+src_dig = labels.get("org.casms.source_digest") or labels.get("casms.source_digest") or ""
+svc_label = (labels.get("com.docker.compose.service") or "").strip()
+proj_label = (labels.get("com.docker.compose.project") or "").strip()
+ports = ((c.get("NetworkSettings") or {}).get("Ports") or {})
+host_port = ""
+p8080 = ports.get("8080/tcp")
+if isinstance(p8080, list) and p8080 and isinstance(p8080[0], dict):
+    host_port = str(p8080[0].get("HostPort") or "").strip()
+
+env_map = {}
+for item in (c.get("Config", {}).get("Env") or []):
+    if "=" in item:
+        k, v = item.split("=", 1)
+        env_map[k] = v
+
+# Reject SPRING_DATASOURCE_* overrides in runtime
+for bad_k in ("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD"):
+    if env_map.get(bad_k, "").strip():
+        sys.stderr.write(f"ERROR: Conflicting runtime datasource override '{bad_k}' detected.\n")
+        sys.exit(3)
+
+jdbc = (env_map.get("COREIAM_JDBC_URL") or "").strip()
+db_name = (env_map.get("COREIAM_DATABASE_NAME") or "").strip()
+m = re.match(r"^jdbc:postgresql://([^/:]+):(\d+)/([^/?]+)(\?.*)?$", jdbc)
+if not m:
+    sys.stderr.write("ERROR: Invalid runtime COREIAM_JDBC_URL format.\n")
+    sys.exit(2)
+jdbc_host, jdbc_port, db_url = m.group(1), m.group(2), m.group(3)
+if jdbc_host != "casms-db" or jdbc_port != "5432" or not db_name or db_name != db_url:
+    sys.stderr.write(f"ERROR: Runtime datasource mismatch (host={jdbc_host}, port={jdbc_port}, url_db={db_url}, db_name={db_name}).\n")
+    sys.exit(2)
+
+w_mon = (env_map.get("CASMS_WEATHER_MONITOR_ENABLED") or "false").strip().lower()
+w_om = (env_map.get("CASMS_WEATHER_OPEN_METEO_ENABLED") or "false").strip().lower()
+w_em = (env_map.get("CASMS_WEATHER_ALERT_EMAIL_ENABLED") or "false").strip().lower()
+sepay = (env_map.get("COREIAM_SEPAY_ENABLED") or "false").strip().lower()
+notif = (env_map.get("COREIAM_NOTIFICATIONS_MODE") or "FAIL_CLOSED").strip()
+
+# Deterministic SHA-256 over all out-of-scope runtime keys (never prints any secret)
+oos_keys = sorted(
+    k for k in env_map
+    if k not in ("CASMS_WEATHER_MONITOR_ENABLED", "CASMS_WEATHER_OPEN_METEO_ENABLED")
+    and (
+        k.startswith("COREIAM_")
+        or k.startswith("SPRING_")
+        or k.startswith("CASMS_WEATHER_")
+        or k.startswith("POSTGRES_")
+    )
+)
+h = hashlib.sha256()
+for k in oos_keys:
+    h.update(f"{k}={env_map[k]}\0".encode("utf-8"))
+oos_digest = h.hexdigest()
+
+print(f"{img}|{src_dig}|{db_name}|{jdbc}|{w_mon}|{w_om}|{w_em}|{sepay}|{notif}|{svc_label}|{proj_label}|{host_port}|{oos_digest}")
+PYEOF
+  }
+
+  cleanup_enable_weather() {
+    local rc=$?
+    rm -f "$TMP_W_ENV" "$TMP_RB_OVERRIDE" 2>/dev/null || true
+    if [ "$rc" -ne 0 ] && [ "$ENV_MODIFIED" = "true" ] && [ -f "$ENV_BACKUP_FILE" ]; then
+      echo "ROLLBACK: enable-demo-weather failed (exit=${rc}); restoring .env and recreating ${BACKEND_SERVICE} with exact original image ${BEFORE_IMAGE_ID}..." >&2
+      set +e
+      cp "$ENV_BACKUP_FILE" "$ENV_FILE"
+      chmod 600 "$ENV_FILE"
+      local restored_sha
+      restored_sha="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+      cat > "$TMP_RB_OVERRIDE" <<RBEOF
+services:
+  ${BACKEND_SERVICE}:
+    image: ${BEFORE_IMAGE_ID}
+RBEOF
+      chmod 600 "$TMP_RB_OVERRIDE"
+      run_clean_compose_up_backend "$COMPOSE_PROJECT" "$BACKEND_SERVICE" "$TMP_RB_OVERRIDE"
+      local rb_up_rc=$?
+      rm -f "$TMP_RB_OVERRIDE" 2>/dev/null || true
+      local rb_ok="false"
+      if [ "$rb_up_rc" -eq 0 ] && [ "$restored_sha" = "$BEFORE_ENV_SHA" ] && wait_backend_healthy; then
+        local rb_snap
+        rb_snap="$(inspect_backend_snapshot 2>/dev/null || true)"
+        IFS='|' read -r rb_img _ rb_db rb_jdbc rb_mon rb_om rb_em rb_sepay rb_notif _ _ _ rb_oos <<< "$rb_snap"
+        if [ "$rb_img" = "$BEFORE_IMAGE_ID" ] && [ "$rb_db" = "$BEFORE_DB_NAME" ] && [ "$rb_jdbc" = "$BEFORE_JDBC_URL" ] && \
+           [ "$rb_mon" = "$BEFORE_W_MON" ] && [ "$rb_om" = "$BEFORE_W_OM" ] && [ "$rb_em" = "$BEFORE_W_EM" ] && \
+           [ "$rb_sepay" = "$BEFORE_SEPAY" ] && [ "$rb_notif" = "$BEFORE_NOTIF" ] && [ "$rb_oos" = "$BEFORE_OOS_DIGEST" ] && \
+           verify_active_db_v52 "$BEFORE_DB_NAME"; then
+          rb_ok="true"
+        fi
+      fi
+      if [ "$rb_ok" = "true" ]; then
+        echo "WEATHER_ACTIVATION_ROLLBACK=COMPLETE" >&2
+      else
+        local marker="${CHECKPOINT_DIR}/recovery-failed-enable-demo-weather-${W_TS}.report"
+        cat > "$marker" <<EOF
+RECOVERY_REQUIRED=true
+OPERATION=enable-demo-weather
+REASON=rollback_verification_failed
+TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+ENV_BACKUP=${ENV_BACKUP_FILE}
+EOF
+        chmod 600 "$marker"
+        echo "ERROR: Rollback verification FAILED! Wrote fail-closed recovery report '${marker}'." >&2
+      fi
+      set -e
+    fi
+    rm -rf "$OPS_LOCK_DIR"
+  }
+  trap cleanup_enable_weather EXIT
+
+  casms_assert_no_active_recovery_or_maintenance "$CHECKPOINT_DIR" "provision-enable-demo-weather"
+  check_host_prereqs
+  validate_clean_core_env "$ENV_FILE" "NO"
+
+  if ! printf '%s' "${COREIAM_DATABASE_NAME}" | grep -Eq '^casms_be01a_(demo|data03_demo)[a-z0-9_]*$'; then
+    echo "ERROR: Target database '${COREIAM_DATABASE_NAME}' is NOT an approved demo database. Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+  if [ "${SPRING_PROFILES_ACTIVE:-}" = "prod" ] || [ "${SPRING_PROFILES_ACTIVE:-}" = "production" ]; then
+    echo "ERROR: SPRING_PROFILES_ACTIVE='${SPRING_PROFILES_ACTIVE}' is production. Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+
+  # Parse .env strictly (reject duplicates, malformed lines, SPRING_DATASOURCE_* overrides, non-local JDBC)
+  ENV_CHECK="$("$PYTHON_BIN" - "$ENV_FILE" <<'PYEOF'
+import re, sys
+path = sys.argv[1]
+seen = {}
+for idx, raw in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
+    s = raw.strip()
+    if not s or s.startswith("#"):
+        continue
+    m = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", s)
+    if not m:
+        sys.stderr.write(f"ERROR: Ambiguous/malformed .env line {idx}.\n")
+        sys.exit(2)
+    k, v = m.group(1), m.group(2).strip().strip('"').strip("'")
+    if k in seen:
+        sys.stderr.write(f"ERROR: Duplicate key '{k}' detected in .env (refusing ambiguous mutation).\n")
+        sys.exit(3)
+    seen[k] = v
+
+for bad_k in ("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD"):
+    if seen.get(bad_k, "").strip():
+        sys.stderr.write(f"ERROR: Conflicting .env datasource override '{bad_k}' detected.\n")
+        sys.exit(4)
+
+db = seen.get("COREIAM_DATABASE_NAME", "")
+jdbc = seen.get("COREIAM_JDBC_URL", "")
+m = re.match(r"^jdbc:postgresql://([^/:]+):(\d+)/([^/?]+)(\?.*)?$", jdbc)
+if not m or m.group(1) != "casms-db" or m.group(2) != "5432" or m.group(3) != db:
+    sys.stderr.write(f"ERROR: Invalid or mismatched .env COREIAM_JDBC_URL (expected jdbc:postgresql://casms-db:5432/{db}).\n")
+    sys.exit(4)
+
+w_em = (seen.get("CASMS_WEATHER_ALERT_EMAIL_ENABLED") or "false").lower()
+if w_em != "false":
+    sys.stderr.write(f"ERROR: Baseline requires CASMS_WEATHER_ALERT_EMAIL_ENABLED=false (found '{w_em}' in .env).\n")
+    sys.exit(5)
+
+host_port = (seen.get("CASMS_HOST_PORT") or "8080").strip()
+if not re.match(r"^\d+$", host_port):
+    sys.stderr.write(f"ERROR: Invalid CASMS_HOST_PORT '{host_port}' in .env.\n")
+    sys.exit(6)
+
+print(f"{seen.get('CASMS_WEATHER_MONITOR_ENABLED','false').lower()}|{seen.get('CASMS_WEATHER_OPEN_METEO_ENABLED','false').lower()}|{w_em}|{seen.get('COREIAM_SEPAY_ENABLED','false').lower()}|{seen.get('COREIAM_NOTIFICATIONS_MODE','FAIL_CLOSED')}|{jdbc}|{host_port}")
+PYEOF
+  )"
+  IFS='|' read -r ENV_W_MON ENV_W_OM ENV_W_EM ENV_SEPAY ENV_NOTIF ENV_JDBC_URL ENV_HOST_PORT <<< "$ENV_CHECK"
+
+  BEFORE_SNAP="$(inspect_backend_snapshot)" || {
+    echo "ERROR: Running container '${BACKEND_CONTAINER}' missing, stopped, or has inconsistent datasource env. Refusing enable-demo-weather!" >&2
+    exit 1
+  }
+  IFS='|' read -r BEFORE_IMAGE_ID BEFORE_SOURCE_DIGEST BEFORE_DB_NAME BEFORE_JDBC_URL BEFORE_W_MON BEFORE_W_OM BEFORE_W_EM BEFORE_SEPAY BEFORE_NOTIF BEFORE_SVC_LABEL BEFORE_PROJ_LABEL BEFORE_HOST_PORT BEFORE_OOS_DIGEST <<< "$BEFORE_SNAP"
+
+  # R03: Cross-check .env vs running container runtime BEFORE mutation
+  if [ "$BEFORE_DB_NAME" != "$COREIAM_DATABASE_NAME" ] || [ "$BEFORE_JDBC_URL" != "$ENV_JDBC_URL" ]; then
+    echo "ERROR: Running container datasource (db=${BEFORE_DB_NAME}) disagrees with .env (db=${COREIAM_DATABASE_NAME}). Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+  if [ "$BEFORE_W_EM" != "false" ]; then
+    echo "ERROR: Baseline requires runtime CASMS_WEATHER_ALERT_EMAIL_ENABLED=false (found '${BEFORE_W_EM}'). Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+  if [ "$BEFORE_SEPAY" != "$ENV_SEPAY" ] || [ "$BEFORE_NOTIF" != "$ENV_NOTIF" ]; then
+    echo "ERROR: Running container flags (sepay=${BEFORE_SEPAY}, notif=${BEFORE_NOTIF}) disagree with .env (sepay=${ENV_SEPAY}, notif=${ENV_NOTIF}). Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+
+  # R01: Verify Compose service, project, and actual host port BEFORE mutation
+  if [ -n "$BEFORE_SVC_LABEL" ] && [ "$BEFORE_SVC_LABEL" != "$BACKEND_SERVICE" ]; then
+    echo "ERROR: Running container Compose service label '${BEFORE_SVC_LABEL}' does not match official service '${BACKEND_SERVICE}'. Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+  COMPOSE_SERVICES="$(run_clean_compose_cmd -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config --services 2>/dev/null | tr -d '\r')" || {
+    echo "ERROR: Failed to parse Docker Compose services from '${COMPOSE_FILE}'." >&2
+    exit 1
+  }
+  if ! printf '%s\n' "$COMPOSE_SERVICES" | grep -Fxq "$BACKEND_SERVICE"; then
+    echo "ERROR: Official Compose service '${BACKEND_SERVICE}' not found in '${COMPOSE_FILE}' (available: $(printf '%s' "$COMPOSE_SERVICES" | tr '\n' ',')). Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+
+  COMPOSE_CFG_JSON="$(run_clean_compose_cmd -f "$COMPOSE_FILE" --env-file "$ENV_FILE" config --format json 2>/dev/null)" || {
+    echo "ERROR: Failed to resolve Docker Compose config JSON from '${COMPOSE_FILE}'." >&2
+    exit 1
+  }
+  COMPOSE_META="$("$PYTHON_BIN" - "$COMPOSE_CFG_JSON" "$BACKEND_SERVICE" <<'PYEOF'
+import json, sys
+cfg = json.loads(sys.argv[1])
+svc = sys.argv[2]
+proj = (cfg.get("name") or "").strip()
+svcs = cfg.get("services") or {}
+if svc not in svcs:
+    sys.stderr.write(f"ERROR: Service '{svc}' missing from resolved Compose config.\n")
+    sys.exit(1)
+img_ref = (svcs[svc].get("image") or "").strip()
+if not proj or not img_ref:
+    sys.stderr.write(f"ERROR: Missing Compose project ('{proj}') or image ref ('{img_ref}') for service '{svc}'.\n")
+    sys.exit(2)
+print(f"{proj}|{img_ref}")
+PYEOF
+  )"
+  IFS='|' read -r COMPOSE_PROJECT RESOLVED_IMAGE_REF <<< "$COMPOSE_META"
+  if [ -n "$BEFORE_PROJ_LABEL" ] && [ "$BEFORE_PROJ_LABEL" != "$COMPOSE_PROJECT" ]; then
+    echo "ERROR: Running container Compose project '${BEFORE_PROJ_LABEL}' disagrees with Compose config project '${COMPOSE_PROJECT}'. Refusing to risk creating a duplicate stack!" >&2
+    exit 1
+  fi
+
+  # Resolve actual host port from .env + container port mapping
+  if [ -n "$BEFORE_HOST_PORT" ] && [ "$BEFORE_HOST_PORT" != "$ENV_HOST_PORT" ]; then
+    echo "ERROR: Running container published port (${BEFORE_HOST_PORT}) disagrees with .env CASMS_HOST_PORT (${ENV_HOST_PORT}). Refusing enable-demo-weather!" >&2
+    exit 1
+  fi
+  HOST_PORT="${BEFORE_HOST_PORT:-$ENV_HOST_PORT}"
+
+  # R02: Lock exact image BEFORE mutating .env (no pull, no rebuild)
+  RESOLVED_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$RESOLVED_IMAGE_REF" 2>/dev/null | tr -d '\r' | head -n 1 || true)"
+  if [ -z "$RESOLVED_IMAGE_ID" ] || [ "$RESOLVED_IMAGE_ID" != "$BEFORE_IMAGE_ID" ]; then
+    echo "ERROR: Image lock mismatch BEFORE mutation (running=${BEFORE_IMAGE_ID}, compose_resolved=${RESOLVED_IMAGE_REF} -> ${RESOLVED_IMAGE_ID:-MISSING}). Refusing to recreate with a different image!" >&2
+    exit 1
+  fi
+
+  # R03: Verify exact Flyway V52 & 107 tables on active DB BEFORE mutation
+  verify_active_db_v52 "$COREIAM_DATABASE_NAME"
+  echo "OK: Pre-check verified (project=${COMPOSE_PROJECT}, service=${BACKEND_SERVICE}, port=${HOST_PORT}, db=${BEFORE_DB_NAME}, flyway=V52, tables=107, image=${BEFORE_IMAGE_ID}, image_lock=MATCH)"
+
+  if [ "$ENV_W_MON" = "true" ] && [ "$ENV_W_OM" = "true" ] && [ "$BEFORE_W_MON" = "true" ] && [ "$BEFORE_W_OM" = "true" ]; then
+    if wait_backend_healthy; then
+      echo "IDEMPOTENT_NOOP=true"
+      echo "OUT_OF_SCOPE_RUNTIME_PARITY=PASS"
+      echo "WEATHER_ACTIVATION_STATUS=ALREADY_ENABLED"
+      exit 0
+    fi
+  fi
+
+  # 1. Backup .env (0600, never print secrets)
+  BEFORE_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+  cp "$ENV_FILE" "$ENV_BACKUP_FILE"
+  chmod 600 "$ENV_BACKUP_FILE"
+  echo "[1/3] Backed up .env safely to ${ENV_BACKUP_FILE} (sha256=${BEFORE_ENV_SHA}, mode=0600)"
+
+  # 2. Atomically rewrite ONLY CASMS_WEATHER_MONITOR_ENABLED=true and CASMS_WEATHER_OPEN_METEO_ENABLED=true
+  #    Preserve every other line byte-for-byte (including trailing newline semantics and comments).
+  echo "[2/3] Updating ONLY CASMS_WEATHER_MONITOR_ENABLED=true and CASMS_WEATHER_OPEN_METEO_ENABLED=true..."
+  "$PYTHON_BIN" - "$ENV_FILE" "$TMP_W_ENV" <<'PYEOF'
+import re, sys
+
+src, dst = sys.argv[1:3]
+targets = {
+    "CASMS_WEATHER_MONITOR_ENABLED": "true",
+    "CASMS_WEATHER_OPEN_METEO_ENABLED": "true",
+}
+found = set()
+out_lines = []
+before_other = []
+after_other = []
+
+with open(src, "rb") as fh:
+    raw_lines = fh.read().splitlines(keepends=True)
+
+for raw_line in raw_lines:
+    text = raw_line.decode("utf-8", errors="replace")
+    stripped = text.strip()
+    m = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", stripped) if stripped and not stripped.startswith("#") else None
+    if m and m.group(1) in targets:
+        k = m.group(1)
+        found.add(k)
+        eol = b"\r\n" if raw_line.endswith(b"\r\n") else (b"\n" if raw_line.endswith(b"\n") else b"")
+        out_lines.append(f"{k}={targets[k]}".encode("utf-8") + eol)
+    else:
+        out_lines.append(raw_line)
+        before_other.append(raw_line)
+
+missing = [k for k in targets if k not in found]
+if missing:
+    if out_lines and not out_lines[-1].endswith((b"\n", b"\r\n")):
+        out_lines[-1] = out_lines[-1] + b"\n"
+        if before_other and before_other[-1] == raw_lines[-1]:
+            before_other[-1] = out_lines[-1]
+    for k in missing:
+        out_lines.append(f"{k}={targets[k]}\n".encode("utf-8"))
+
+with open(dst, "wb") as out:
+    out.writelines(out_lines)
+
+# Strict byte-for-byte parity verification on every non-target line
+with open(dst, "rb") as fh:
+    for raw_line in fh.read().splitlines(keepends=True):
+        text = raw_line.decode("utf-8", errors="replace")
+        stripped = text.strip()
+        m = re.match(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", stripped) if stripped and not stripped.startswith("#") else None
+        if m and m.group(1) in targets:
+            assert m.group(2).strip() == targets[m.group(1)], f"Target {m.group(1)} mismatch"
+        else:
+            after_other.append(raw_line)
+
+if before_other != after_other:
+    sys.stderr.write("ERROR: Non-weather lines in .env changed unexpectedly; aborting!\n")
+    sys.exit(1)
+PYEOF
+  chmod 600 "$TMP_W_ENV"
+  mv "$TMP_W_ENV" "$ENV_FILE"
+  ENV_MODIFIED="true"
+  AFTER_ENV_SHA="$(sha256sum "$ENV_FILE" | awk '{print $1}')"
+  echo "OK: .env updated atomically (after_sha256=${AFTER_ENV_SHA}; all non-weather lines verified byte-for-byte identical)"
+
+  # 3. Recreate ONLY official service casms-backend with existing locked image (--no-deps --no-build --force-recreate)
+  echo "[3/3] Recreating ONLY ${BACKEND_SERVICE} in project ${COMPOSE_PROJECT} via Docker Compose (--no-deps --no-build --force-recreate)..."
+  run_clean_compose_up_backend "$COMPOSE_PROJECT" "$BACKEND_SERVICE"
+  if ! wait_backend_healthy; then
+    echo "ERROR: ${BACKEND_CONTAINER} failed health check on 127.0.0.1:${HOST_PORT} after recreate." >&2
+    exit 1
+  fi
+
+  AFTER_SNAP="$(inspect_backend_snapshot)" || {
+    echo "ERROR: Failed to inspect ${BACKEND_CONTAINER} after recreate." >&2
+    exit 1
+  }
+  IFS='|' read -r AFTER_IMAGE_ID AFTER_SOURCE_DIGEST AFTER_DB_NAME AFTER_JDBC_URL AFTER_W_MON AFTER_W_OM AFTER_W_EM AFTER_SEPAY AFTER_NOTIF AFTER_SVC_LABEL AFTER_PROJ_LABEL AFTER_HOST_PORT AFTER_OOS_DIGEST <<< "$AFTER_SNAP"
+  if [ "$AFTER_IMAGE_ID" != "$BEFORE_IMAGE_ID" ]; then
+    echo "ERROR: Container image changed unexpectedly (before=${BEFORE_IMAGE_ID}, after=${AFTER_IMAGE_ID})." >&2
+    exit 1
+  fi
+  if [ "$AFTER_DB_NAME" != "$BEFORE_DB_NAME" ] || [ "$AFTER_JDBC_URL" != "$BEFORE_JDBC_URL" ]; then
+    echo "ERROR: Active datasource changed unexpectedly (before=${BEFORE_DB_NAME}, after=${AFTER_DB_NAME})." >&2
+    exit 1
+  fi
+  if [ "$AFTER_W_MON" != "true" ] || [ "$AFTER_W_OM" != "true" ]; then
+    echo "ERROR: Post-recreate weather flags did not apply (mon=${AFTER_W_MON}, open_meteo=${AFTER_W_OM})." >&2
+    exit 1
+  fi
+  if [ "$AFTER_W_EM" != "false" ] || [ "$AFTER_OOS_DIGEST" != "$BEFORE_OOS_DIGEST" ]; then
+    echo "OUT_OF_SCOPE_RUNTIME_PARITY=FAIL" >&2
+    echo "ERROR: Out-of-scope runtime config drifted after recreate (alert_email=${AFTER_W_EM}, sepay=${AFTER_SEPAY}, notif=${AFTER_NOTIF})." >&2
+    exit 1
+  fi
+  # R03: Re-verify exact Flyway V52 & 107 tables AFTER recreate
+  verify_active_db_v52 "$AFTER_DB_NAME"
+  if [ "$PUBLIC_API_URL" != "SKIP" ]; then
+    PUB_CODE="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$PUBLIC_API_URL" 2>/dev/null || echo '000')"
+    if [ "$PUB_CODE" != "200" ]; then
+      echo "ERROR: Public HTTPS verification failed (url=${PUBLIC_API_URL}, http=${PUB_CODE})." >&2
+      exit 1
+    fi
+    echo "OK: Public HTTPS verified (${PUBLIC_API_URL} -> HTTP 200)"
+  fi
+  echo "OUT_OF_SCOPE_RUNTIME_PARITY=PASS"
+  echo "OK: Verified ${BACKEND_CONTAINER} healthy (project=${COMPOSE_PROJECT}, service=${BACKEND_SERVICE}, port=${HOST_PORT}, image=${AFTER_IMAGE_ID}, db=${AFTER_DB_NAME}, flyway=V52, tables=107, weather_monitor=${AFTER_W_MON}, open_meteo=${AFTER_W_OM}, alert_email=${AFTER_W_EM}, sepay=${AFTER_SEPAY}, notif=${AFTER_NOTIF})"
+  echo "WEATHER_ACTIVATION_STATUS=ENABLED_VERIFIED"
   exit 0
 fi
 
