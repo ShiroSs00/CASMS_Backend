@@ -370,20 +370,45 @@ class WeatherMonitoringService {
                         if (currentRev == null || currentRev != revBefore) break;
 
                         // Summarize port-stay observation into weather_reference (one consolidated record per stop sweep)
+                        int fullCount = (int) slotResults.stream().filter(WeatherProviderAdapter.ForecastResult::hasFullScreeningCoverage).count();
                         int availCount = (int) slotResults.stream().filter(r -> "AVAILABLE".equals(r.availabilityStatus())).count();
-                        String aggAvail = availCount == slotResults.size() ? "AVAILABLE"
-                                : (availCount > 0 ? "AVAILABLE" : slotResults.get(0).availabilityStatus());
-                        String covNote = availCount == slotResults.size()
-                                ? "PORT_ONLY: phủ đủ " + sampleHours.size() + " mốc giờ trong khoảng lưu cảng."
-                                : (availCount > 0
-                                    ? "PORT_ONLY_PARTIAL: phủ " + availCount + "/" + sampleHours.size() + " mốc giờ."
-                                    : "Chưa có dữ liệu dự báo thời tiết khả dụng tại khu vực cảng.");
+                        int partialCount = availCount - fullCount;
+                        int unavailCount = (int) slotResults.stream().filter(r -> "UNAVAILABLE".equals(r.availabilityStatus())).count();
+                        int staleCount = (int) slotResults.stream().filter(r -> "STALE".equals(r.availabilityStatus())).count();
+                        int outsideCount = (int) slotResults.stream().filter(r -> "OUTSIDE_HORIZON".equals(r.availabilityStatus())).count();
+
+                        String aggAvail = availCount > 0 ? "AVAILABLE"
+                                : (unavailCount > 0 ? "UNAVAILABLE"
+                                : (staleCount > 0 ? "STALE" : "OUTSIDE_HORIZON"));
+                        String coverageState = fullCount == slotResults.size() ? "FULL"
+                                : (availCount > 0 ? "PARTIAL" : aggAvail);
+                        String covNote;
+                        if (fullCount == slotResults.size()) {
+                            covNote = "PORT_ONLY: phủ đủ " + sampleHours.size() + " mốc giờ trong khoảng lưu cảng (đủ Marine & Forecast).";
+                        } else if (availCount > 0) {
+                            covNote = "PORT_ONLY_PARTIAL: phủ đầy đủ " + fullCount + "/" + sampleHours.size()
+                                    + " mốc giờ, dữ liệu một phần " + partialCount + " mốc giờ.";
+                        } else if (outsideCount == slotResults.size()) {
+                            covNote = "Ngoài chân trời dự báo 7 ngày tại khu vực cảng.";
+                        } else if (staleCount == slotResults.size()) {
+                            covNote = "Dữ liệu dự báo thời tiết đã cũ tại khu vực cảng.";
+                        } else {
+                            covNote = "Chưa có dữ liệu dự báo thời tiết khả dụng tại khu vực cảng.";
+                        }
 
                         // Coalesce hazardous samples across the entire stay by hazardType
                         Map<String, CoalescedEpisode> episodes = coalesceHazardEpisodes(slotResults);
                         Map<String, Object> peakSummaryValues = buildPeakSummary(slotResults);
+                        peakSummaryValues.put("coverageState", coverageState);
+                        peakSummaryValues.put("fullHours", fullCount);
+                        peakSummaryValues.put("partialHours", partialCount);
                         Map<String, String> mergedUnits = new LinkedHashMap<>();
                         slotResults.forEach(r -> mergedUnits.putAll(r.units()));
+
+                        String refWarning = slotResults.stream()
+                                .map(WeatherProviderAdapter.ForecastResult::sourceWarning)
+                                .filter(w -> w != null && !w.isBlank())
+                                .findFirst().orElse(null);
 
                         UUID refId = UUID.randomUUID();
                         store.jdbc.update("""
@@ -400,7 +425,7 @@ class WeatherMonitoringService {
                                 lat, lon, Timestamp.from(arrAt),
                                 slotResults.get(0).forecastIssuedAt() == null ? null : Timestamp.from(slotResults.get(0).forecastIssuedAt()),
                                 Timestamp.from(now), encode(peakSummaryValues), encode(mergedUnits),
-                                aggAvail, slotResults.get(0).sourceWarning(), revBefore,
+                                aggAvail, refWarning, revBefore,
                                 Timestamp.from(effStart), Timestamp.from(effEnd), covNote, triggeredByActorId);
                         refsRecorded++;
 
@@ -420,30 +445,59 @@ class WeatherMonitoringService {
                             else alertsDeduped++;
                         }
 
-                        // If entire stay is AVAILABLE (full coverage, not unavailable/partial), resolve previously open model hazards that disappeared!
-                        if (availCount == slotResults.size()) {
-                            var openForStop = store.jdbc.queryForList("""
-                                    SELECT id, dedup_key, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
-                                    FROM casms_core.weather_alert
-                                    WHERE cruise_id = ? AND cruise_port_id = ? AND cruise_schedule_revision = ?
-                                      AND source_classification = 'MODEL_FORECAST'
-                                      AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
-                                    """, cruiseId, stopId, revBefore);
-                            for (var oa : openForStop) {
-                                if (!activeDedupKeysForStop.contains(string(oa, "dedup_key"))) {
-                                    UUID aid = uuid(oa, "id");
-                                    int nextRev = integer(oa, "alert_revision") + 1;
-                                    store.jdbc.update("""
-                                            UPDATE casms_core.weather_alert
-                                            SET alert_status = 'RESOLVED', resolved_at = ?, alert_revision = ?, updated_at = ?
-                                            WHERE id = ?
-                                            """, Timestamp.from(now), nextRev, Timestamp.from(now), aid);
-                                    appendHistory(aid, cruiseId, nextRev, "RESOLVED", "RESOLVED",
-                                            string(oa, "review_priority"), string(oa, "material_hash"),
-                                            instant(oa, "affected_starts_at"), instant(oa, "affected_ends_at"),
-                                            triggeredByActorId, "Ngưỡng sàng lọc không còn vượt mức trong toàn bộ khoảng lưu cảng có dữ liệu khả dụng.", now);
-                                    alertsResolved++;
+                        // W05 + R03: Field-specific AND temporal-window-verified alert resolution.
+                        // ONLY resolve an open alert as cleared when 100% of sampled slots verify that hazard's
+                        // required field AND the alert's [affected_starts_at, affected_ends_at) is covered by the
+                        // current verified sweep window. Distinguish expired/ended windows from hazard recovery.
+                        boolean waveVerifiedAll = !slotResults.isEmpty()
+                                && slotResults.stream().allMatch(r -> r.hasField("wave_height"));
+                        boolean windVerifiedAll = !slotResults.isEmpty()
+                                && slotResults.stream().allMatch(r -> r.hasField("wind_gusts_10m"));
+                        boolean precipVerifiedAll = !slotResults.isEmpty()
+                                && slotResults.stream().allMatch(r -> r.hasField("precipitation"));
+                        boolean codeVerifiedAll = !slotResults.isEmpty()
+                                && slotResults.stream().allMatch(r -> r.hasField("weather_code"));
+                        boolean fullCoverageAll = !slotResults.isEmpty() && fullCount == slotResults.size();
+                        Instant sweepWindowStart = sampleHours.isEmpty() ? effStart : sampleHours.get(0);
+                        Instant sweepWindowEnd = sampleHours.isEmpty() ? effEnd
+                                : sampleHours.get(sampleHours.size() - 1).plus(1, ChronoUnit.HOURS);
+
+                        var openForStop = store.jdbc.queryForList("""
+                                SELECT id, dedup_key, hazard_type, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
+                                FROM casms_core.weather_alert
+                                WHERE cruise_id = ? AND cruise_port_id = ? AND cruise_schedule_revision = ?
+                                  AND source_classification = 'MODEL_FORECAST'
+                                  AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                                """, cruiseId, stopId, revBefore);
+                        for (var oa : openForStop) {
+                            String dk = string(oa, "dedup_key");
+                            if (activeDedupKeysForStop.contains(dk)) continue;
+                            String ht = string(oa, "hazard_type");
+                            Instant affStart = instant(oa, "affected_starts_at");
+                            Instant affEnd = instant(oa, "affected_ends_at");
+                            String decision = evaluateAlertResolution(
+                                    ht, affStart, affEnd, sweepWindowStart, sweepWindowEnd, now,
+                                    waveVerifiedAll, windVerifiedAll, precipVerifiedAll, codeVerifiedAll, fullCoverageAll);
+                            if (!"KEEP_OPEN".equals(decision)) {
+                                UUID aid = uuid(oa, "id");
+                                int nextRev = integer(oa, "alert_revision") + 1;
+                                String resolveNote;
+                                if ("RESOLVED_WINDOW_ENDED".equals(decision)) {
+                                    resolveNote = "Khoảng thời gian ảnh hưởng của cảnh báo đã kết thúc (nằm ngoài cửa sổ xác minh hiện hành; không kết luận nguy cơ lịch sử đã biến mất).";
+                                } else if ("FORECAST_DATA_GAP".equals(ht)) {
+                                    resolveNote = "Nguồn dự báo đã phục hồi đầy đủ Marine & Forecast cho toàn bộ khoảng thời gian ảnh hưởng.";
+                                } else {
+                                    resolveNote = "Ngưỡng sàng lọc không còn vượt mức với đầy đủ dữ liệu xác minh bao phủ toàn bộ khoảng thời gian ảnh hưởng.";
                                 }
+                                store.jdbc.update("""
+                                        UPDATE casms_core.weather_alert
+                                        SET alert_status = 'RESOLVED', resolved_at = ?, alert_revision = ?, updated_at = ?
+                                        WHERE id = ?
+                                        """, Timestamp.from(now), nextRev, Timestamp.from(now), aid);
+                                appendHistory(aid, cruiseId, nextRev, "RESOLVED", "RESOLVED",
+                                        string(oa, "review_priority"), string(oa, "material_hash"),
+                                        affStart, affEnd, triggeredByActorId, resolveNote, now);
+                                alertsResolved++;
                             }
                         }
                     }
@@ -945,7 +999,7 @@ class WeatherMonitoringService {
 
     // --- Internal Episode Coalescing & Material-Hash Helpers ---
 
-    private record ScreeningHit(String hazardType, String priority, String reason) {}
+    record ScreeningHit(String hazardType, String priority, String reason) {}
 
     private record CoalescedEpisode(
             String hazardType,
@@ -960,22 +1014,87 @@ class WeatherMonitoringService {
             String reason
     ) {}
 
-    private static List<Instant> buildStayHourlySlots(Instant start, Instant end) {
+    static List<Instant> buildStayHourlySlots(Instant start, Instant end) {
         Instant hStart = start.atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS).toInstant();
-        Instant hEnd = end.minusSeconds(1).atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS).toInstant();
+        if (!end.isAfter(start)) {
+            return List.of(hStart);
+        }
+        // W02: Exact half-open interval [start, end) intersection using minusNanos(1) and no 168-slot truncation.
+        Instant hEnd = end.minusNanos(1).atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS).toInstant();
         if (hEnd.isBefore(hStart)) hEnd = hStart;
         List<Instant> slots = new ArrayList<>();
         Instant cur = hStart;
-        // Bound to max 168 hourly slots (7-day horizon)
-        for (int i = 0; i < 168 && !cur.isAfter(hEnd); i++) {
+        // Guard ceiling (240h = 10d) strictly exceeds max [now-6h, now+7d] (~175h) while preventing runaway loops.
+        for (int i = 0; i < 240 && !cur.isAfter(hEnd); i++) {
             slots.add(cur);
             cur = cur.plus(1, ChronoUnit.HOURS);
         }
         return slots;
     }
 
-    private List<ScreeningHit> screenSlot(WeatherProviderAdapter.ForecastResult res) {
+    static boolean canResolveHazard(
+            String hazardType,
+            boolean waveVerifiedAll,
+            boolean windVerifiedAll,
+            boolean precipVerifiedAll,
+            boolean codeVerifiedAll,
+            boolean fullCoverageAll) {
+        if (hazardType == null) return false;
+        return switch (hazardType) {
+            case "MODEL_HIGH_WAVE_INDICATED" -> waveVerifiedAll;
+            case "MODEL_STRONG_WIND_INDICATED" -> windVerifiedAll;
+            case "MODEL_HEAVY_PRECIPITATION_INDICATED" -> precipVerifiedAll;
+            case "MODEL_THUNDERSTORM_INDICATED" -> codeVerifiedAll;
+            case "FORECAST_DATA_GAP" -> fullCoverageAll;
+            default -> fullCoverageAll;
+        };
+    }
+
+    /**
+     * R03: Temporal-aware resolution decision for an open MODEL_FORECAST alert.
+     * - Returns "RESOLVED_CLEARED" ONLY when the alert's [affectedStartsAt, affectedEndsAt) is completely
+     *   covered by [sweepWindowStart, sweepWindowEnd) AND required field verification passed.
+     * - Returns "RESOLVED_WINDOW_ENDED" ONLY when the alert's affected window has already passed (<= now)
+     *   and is no longer covered by the current verification window (distinguishing window end from clearance).
+     * - Returns "KEEP_OPEN" in all other cases (including partial coverage or unverified future overlap).
+     */
+    static String evaluateAlertResolution(
+            String hazardType,
+            Instant affectedStartsAt,
+            Instant affectedEndsAt,
+            Instant sweepWindowStart,
+            Instant sweepWindowEnd,
+            Instant now,
+            boolean waveVerifiedAll,
+            boolean windVerifiedAll,
+            boolean precipVerifiedAll,
+            boolean codeVerifiedAll,
+            boolean fullCoverageAll) {
+        boolean fieldVerified = canResolveHazard(
+                hazardType, waveVerifiedAll, windVerifiedAll, precipVerifiedAll, codeVerifiedAll, fullCoverageAll);
+        boolean coveredBySweep = affectedStartsAt != null && affectedEndsAt != null
+                && sweepWindowStart != null && sweepWindowEnd != null
+                && !affectedStartsAt.isBefore(sweepWindowStart)
+                && !affectedEndsAt.isAfter(sweepWindowEnd);
+        if (coveredBySweep) {
+            return fieldVerified ? "RESOLVED_CLEARED" : "KEEP_OPEN";
+        }
+        // Alert window is outside current sweep verification window:
+        // Only close as RESOLVED_WINDOW_ENDED if the affected window has completely ended in the past (<= now)
+        // AND no remaining portion of it is still unverified in the active/future window.
+        if (affectedEndsAt != null && now != null && !affectedEndsAt.isAfter(now)
+                && sweepWindowStart != null && !affectedEndsAt.isAfter(sweepWindowStart)) {
+            return "RESOLVED_WINDOW_ENDED";
+        }
+        return "KEEP_OPEN";
+    }
+
+    List<ScreeningHit> screenSlot(WeatherProviderAdapter.ForecastResult res) {
         List<ScreeningHit> hits = new ArrayList<>();
+        if ("OUTSIDE_HORIZON".equals(res.availabilityStatus())) {
+            // W06: Never emit FORECAST_DATA_GAP for slots genuinely outside the 7-day horizon.
+            return hits;
+        }
         if (!"AVAILABLE".equals(res.availabilityStatus())) {
             if ("UNAVAILABLE".equals(res.availabilityStatus()) || "STALE".equals(res.availabilityStatus())) {
                 String statusLabel = "UNAVAILABLE".equals(res.availabilityStatus()) ? "không khả dụng" : "đã cũ";
@@ -991,7 +1110,7 @@ class WeatherMonitoringService {
         Double precip = numOrNull(v.get("precipitation"));
         Double code = numOrNull(v.get("weather_code"));
 
-        // Different hazardous conditions may coexist — evaluate independently!
+        // Different hazardous conditions may coexist — evaluate independently even under PARTIAL coverage!
         if (code != null && THUNDERSTORM_WMO_CODES.contains(code.intValue())) {
             hits.add(new ScreeningHit("MODEL_THUNDERSTORM_INDICATED", "CRITICAL",
                     "Mô hình dự báo có dông/sét theo mã WMO chính thức (" + code.intValue()
@@ -1012,6 +1131,16 @@ class WeatherMonitoringService {
             hits.add(new ScreeningHit("MODEL_HEAVY_PRECIPITATION_INDICATED", "HIGH",
                     "Mô hình dự báo mưa lớn (" + precip + " mm/h >= ngưỡng sàng lọc " + precipHighMm + " mm/h). Cần bộ phận điều hành xem xét."));
         }
+
+        // W04: Partial coverage — missing one or more required screening fields MUST NOT look like clear weather!
+        List<String> missingFields = res.missingScreeningFields();
+        if (!missingFields.isEmpty()) {
+            String extra = missingFields.contains("wave_height")
+                    ? " Không thể loại trừ nguy cơ sóng lớn khi thiếu dữ liệu Marine."
+                    : "";
+            hits.add(new ScreeningHit("FORECAST_DATA_GAP", "INFO",
+                    "Dữ liệu dự báo một phần — thiếu chỉ số sàng lọc: " + String.join(", ", missingFields) + "." + extra));
+        }
         return hits;
     }
 
@@ -1022,23 +1151,28 @@ class WeatherMonitoringService {
             Instant slotStart = r.forecastValidAt();
             Instant slotEnd = slotStart.plus(1, ChronoUnit.HOURS);
             for (var hit : screenSlot(r)) {
+                Map<String, Object> slotVals = new LinkedHashMap<>(r.values());
+                if ("FORECAST_DATA_GAP".equals(hit.hazardType())) {
+                    slotVals.put("coverage_state", r.coverageState());
+                    slotVals.put("missing_fields", String.join(",", r.missingScreeningFields()));
+                }
                 Map<String, Object> obs = new LinkedHashMap<>();
                 obs.put("validAt", slotStart.toString());
                 obs.put("priority", hit.priority());
-                obs.put("values", r.values());
+                obs.put("values", slotVals);
 
                 CoalescedEpisode prev = map.get(hit.hazardType());
                 if (prev == null) {
                     map.put(hit.hazardType(), new CoalescedEpisode(
                             hit.hazardType(), hit.priority(), r.providerSource(), r.availabilityStatus(),
                             slotStart, slotEnd, r.forecastIssuedAt(),
-                            new LinkedHashMap<>(r.values()), new ArrayList<>(List.of(obs)), hit.reason()));
+                            new LinkedHashMap<>(slotVals), new ArrayList<>(List.of(obs)), hit.reason()));
                 } else {
                     String nextPrio = prioOrder.indexOf(hit.priority()) > prioOrder.indexOf(prev.maxPriority())
                             ? hit.priority() : prev.maxPriority();
                     String nextReason = prioOrder.indexOf(hit.priority()) > prioOrder.indexOf(prev.maxPriority())
                             ? hit.reason() : prev.reason();
-                    Map<String, Object> mergedPeaks = mergePeakValues(prev.peakValues(), r.values());
+                    Map<String, Object> mergedPeaks = mergePeakValues(prev.peakValues(), slotVals);
                     List<Map<String, Object>> nextObs = new ArrayList<>(prev.observations());
                     nextObs.add(obs);
                     map.put(hit.hazardType(), new CoalescedEpisode(
@@ -1056,6 +1190,15 @@ class WeatherMonitoringService {
     private static Map<String, Object> mergePeakValues(Map<String, Object> a, Map<String, Object> b) {
         Map<String, Object> out = new LinkedHashMap<>(a);
         for (var e : b.entrySet()) {
+            if ("missing_fields".equals(e.getKey()) && e.getValue() instanceof String bs) {
+                java.util.TreeSet<String> merged = new java.util.TreeSet<>();
+                if (out.get("missing_fields") instanceof String as && !as.isBlank()) {
+                    for (String p : as.split(",")) if (!p.isBlank()) merged.add(p.trim());
+                }
+                for (String p : bs.split(",")) if (!p.isBlank()) merged.add(p.trim());
+                out.put("missing_fields", String.join(",", merged));
+                continue;
+            }
             Double bv = numOrNull(e.getValue());
             Double av = numOrNull(out.get(e.getKey()));
             if (bv != null && (av == null || bv > av)) {
@@ -1100,6 +1243,8 @@ class WeatherMonitoringService {
         if (gust != null) sb.append("g=").append(Math.floor(gust / 10.0) * 10.0).append(';');
         if (precip != null) sb.append("p=").append(Math.floor(precip / 5.0) * 5.0).append(';');
         if (code != null) sb.append("c=").append(code.intValue()).append(';');
+        if (values.containsKey("missing_fields")) sb.append("mf=").append(values.get("missing_fields")).append(';');
+        if (values.containsKey("coverage_state")) sb.append("cs=").append(values.get("coverage_state")).append(';');
         if (values.containsKey("title")) sb.append("t=").append(values.get("title")).append(';');
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
