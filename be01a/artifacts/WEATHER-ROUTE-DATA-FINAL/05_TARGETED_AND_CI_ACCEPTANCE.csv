@@ -1,0 +1,5 @@
+suite,scope,result,notes
+MaritimeRouteNetworkEngineTest,WGS84 1 NM=1852m; near endpoints; invalid coords; directed Dijkstra; via-waypoint; disconnected; land/snap/2-vertex quarantine; date/draft/access scope; cache invalidation; missing/impossible speed; legacy classification; idempotent importer rollback,PASS,Executed locally and in PR CI
+BeHandoffG1G6_20261230UnitTest,User-facing string & contract guards,PASS,Executed locally and in PR CI
+PostgresFleetTest,OpenAPI BE03_OPENAPI.json + BE03_API_INVENTORY.md + Mermaid sequence diagrams parity (328 ops),PENDING_PR_CI,Verified by mandatory PR CI
+BE01A Clean Core CI,Full PG17 Fresh + Upgrade + DB Gate V52 + Deployment Shell Regressions,PENDING_PR_CI,Final regression gate on PR HEAD

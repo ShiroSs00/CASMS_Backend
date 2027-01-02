@@ -15828,6 +15828,40 @@
           }
         }
       }
+    },
+    "/api/itinerary/route-network/preview": {
+      "post": {
+        "summary": "Read-only maritime route network preview (WGS84 geodesic + provenance + travel time)",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/itinerary/route-network/provenance-audit": {
+      "get": {
+        "summary": "Read-only audit classifying legacy route_leg_version rows by provenance quality",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
