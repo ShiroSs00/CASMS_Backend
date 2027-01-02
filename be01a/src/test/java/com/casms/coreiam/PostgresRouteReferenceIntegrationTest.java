@@ -89,7 +89,7 @@ class PostgresRouteReferenceIntegrationTest {
         UUID pVt = upsertPort(opsId, "NT-VT", "Nha Trang", 12.206, 109.214, true, "ACTIVE");
         UUID pMun = upsertPort(opsId, "NT-MUN", "Hon Mun", 12.171, 109.299, false, "ACTIVE");
         UUID pTs = upsertPort(opsId, "DN-TS", "Tien Sa", 16.115, 108.215, true, "ACTIVE");
-        UUID pRet = upsertPort(opsId, "RT-OLD-" + UUID.randomUUID().toString().substring(0, 4),
+        UUID pRet = upsertPort(opsId, "RT-OLD-" + UUID.randomUUID().toString().substring(0, 4).toUpperCase(),
                 "Retired Berth", 20.900, 107.000, true, "RETIRED");
 
         // Seed 1 legacy scenario CONFIRMED route_leg_version on HL-TC -> HL-TT (12.0 NM)
