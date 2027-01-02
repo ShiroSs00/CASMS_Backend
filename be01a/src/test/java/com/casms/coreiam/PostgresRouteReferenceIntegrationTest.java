@@ -28,14 +28,16 @@ class PostgresRouteReferenceIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired MaritimeRoutePreviewService previewService;
 
-    private UUID seedUser(String role) {
+    private CorePrincipal seedUser(HumanRole role) {
         UUID id = UUID.randomUUID();
         String username = "route-test-" + id.toString().substring(0, 8);
         jdbc.update("""
                 INSERT INTO casms_core.app_user(id, username, role, status, password_hash)
                 VALUES (?, ?, ?, 'ACTIVE', '$2a$10$7EqJtq98hPqEX7fNZaFWoOHi7q8x8G3H1b9rQ5M2mQ2b6sN8q0l2K')
-                """, id, username, role);
-        return id;
+                """, id, username, role.name());
+        long authVer = jdbc.queryForObject(
+                "SELECT auth_version FROM casms_core.app_user WHERE id = ?", Long.class, id);
+        return new CorePrincipal(id, username, role, authVer, null);
     }
 
     private UUID upsertPort(UUID actorId, String code, String name, double lat, double lon, boolean shoreAccess) {
@@ -53,15 +55,11 @@ class PostgresRouteReferenceIntegrationTest {
 
     @Test
     void routeNetworkPreview_handlesAllReferenceOutcomesWithoutMutatingDb() {
-        UUID opsId = seedUser("OPERATIONS_MANAGER");
-        UUID cmId = seedUser("CRUISE_MANAGER");
-        UUID smId = seedUser("SHIP_MANAGER");
-        UUID paxId = seedUser("PASSENGER");
-
-        CorePrincipal ops = new CorePrincipal(opsId, "ops@casms.local", HumanRole.OPERATIONS_MANAGER, 0L, null);
-        CorePrincipal cm = new CorePrincipal(cmId, "cm@casms.local", HumanRole.CRUISE_MANAGER, 0L, null);
-        CorePrincipal sm = new CorePrincipal(smId, "sm@casms.local", HumanRole.SHIP_MANAGER, 0L, null);
-        CorePrincipal pax = new CorePrincipal(paxId, "pax@casms.local", HumanRole.PASSENGER, 0L, null);
+        CorePrincipal ops = seedUser(HumanRole.OPERATIONS_MANAGER);
+        CorePrincipal cm = seedUser(HumanRole.CRUISE_MANAGER);
+        CorePrincipal sm = seedUser(HumanRole.SHIP_MANAGER);
+        CorePrincipal pax = seedUser(HumanRole.PASSENGER);
+        UUID opsId = ops.id();
 
         UUID pTc = upsertPort(opsId, "HL-TC", "Tuan Chau", 20.921, 106.989, true);
         UUID pQt = upsertPort(opsId, "HL-QT", "Ha Long Int", 20.951, 107.056, true);
