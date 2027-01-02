@@ -269,13 +269,14 @@ class WeatherProviderAdapter {
             if (!timeArr.isArray() || timeArr.isEmpty()) {
                 return sourceLabel + " thiếu mảng hourly.time.";
             }
+            int timeSize = timeArr.size();
             boolean hasAnyNumeric = false;
             JsonNode hourly = root.path("hourly");
             for (String field : expectedFields) {
                 JsonNode arr = hourly.path(field);
-                if (!arr.isArray()) continue;
+                if (!arr.isArray() || arr.size() != timeSize) continue;
                 for (int i = 0; i < arr.size(); i++) {
-                    if (arr.get(i) != null && arr.get(i).isNumber()) {
+                    if (isValidNumericFieldValue(field, arr.get(i))) {
                         hasAnyNumeric = true;
                         break;
                     }
@@ -316,9 +317,9 @@ class WeatherProviderAdapter {
                     Instant iss = parseOptionalIssuedAt(root);
                     if (iss != null) reportedIssuedAt = iss;
                     int timeSize = root.path("hourly").path("time").isArray() ? root.path("hourly").path("time").size() : 0;
-                    int idx = findHourlyIndex(root, targetHour);
+                    int idx = findHourlyIndex(root, targetHour, warnings, "Marine");
                     if (idx < 0) {
-                        warnings.add("Marine response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                        warnings.add("Marine response thiếu mốc giờ khớp chính xác " + targetHour.atZone(VN_ZONE) + ".");
                     } else {
                         marineExtracted = extractFields(root, idx, timeSize, MARINE_FIELDS, vals, units, warnings, "Marine");
                     }
@@ -337,9 +338,9 @@ class WeatherProviderAdapter {
                     Instant iss = parseOptionalIssuedAt(root);
                     if (iss != null && reportedIssuedAt == null) reportedIssuedAt = iss;
                     int timeSize = root.path("hourly").path("time").isArray() ? root.path("hourly").path("time").size() : 0;
-                    int idx = findHourlyIndex(root, targetHour);
+                    int idx = findHourlyIndex(root, targetHour, warnings, "Forecast");
                     if (idx < 0) {
-                        warnings.add("Forecast response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                        warnings.add("Forecast response thiếu mốc giờ khớp chính xác " + targetHour.atZone(VN_ZONE) + ".");
                     } else {
                         forecastExtracted = extractFields(root, idx, timeSize, FORECAST_FIELDS, vals, units, warnings, "Forecast");
                         if (vals.containsKey("precipitation") || vals.containsKey("rain") || vals.containsKey("showers")) {
@@ -389,27 +390,47 @@ class WeatherProviderAdapter {
         return null;
     }
 
-    private static int findHourlyIndex(JsonNode root, Instant targetHour) {
+    private static int findHourlyIndex(JsonNode root, Instant targetHour, List<String> warnings, String label) {
         JsonNode timeArr = root.path("hourly").path("time");
         if (!timeArr.isArray() || timeArr.isEmpty()) return -1;
         ZoneId tz = VN_ZONE;
         JsonNode tzNode = root.path("timezone");
         if (tzNode.isTextual() && !tzNode.asText().isBlank()) {
             try {
-                tz = ZoneId.of(tzNode.asText());
-            } catch (Exception ignored) {
-                tz = VN_ZONE;
+                tz = ZoneId.of(tzNode.asText().trim());
+            } catch (Exception ex) {
+                warnings.add(label + " timezone không hợp lệ: " + tzNode.asText() + ".");
+                return -1;
             }
         }
+        int matchedIdx = -1;
+        int matchCount = 0;
+        int invalidCount = 0;
         for (int i = 0; i < timeArr.size(); i++) {
             JsonNode item = timeArr.get(i);
-            if (!item.isTextual()) continue;
+            if (!item.isTextual()) {
+                invalidCount++;
+                continue;
+            }
             Instant parsed = parseProviderTimestamp(item.asText(), tz);
-            if (parsed != null && truncateToVnHour(parsed).equals(targetHour)) {
-                return i;
+            if (parsed == null) {
+                invalidCount++;
+                continue;
+            }
+            // R02: Exact instant equality — NEVER truncate an abnormal provider timestamp (e.g. 14:30 != 14:00)!
+            if (parsed.equals(targetHour)) {
+                matchedIdx = i;
+                matchCount++;
             }
         }
-        return -1;
+        if (invalidCount > 0) {
+            warnings.add(label + " chứa " + invalidCount + " timestamp không hợp lệ trong hourly.time.");
+        }
+        if (matchCount > 1) {
+            warnings.add(label + " trùng lặp timestamp " + targetHour.atZone(VN_ZONE) + " (" + matchCount + " lần).");
+            return -1;
+        }
+        return matchedIdx;
     }
 
     private static Instant parseProviderTimestamp(String raw, ZoneId fallbackZone) {
@@ -428,6 +449,17 @@ class WeatherProviderAdapter {
         }
     }
 
+    private static boolean isValidNumericFieldValue(String field, JsonNode v) {
+        if (v == null || v.isNull() || !v.isNumber()) return false;
+        double d = v.asDouble();
+        if (!Double.isFinite(d)) return false;
+        return switch (field) {
+            case "wave_height", "wind_gusts_10m", "precipitation", "rain", "showers", "wind_speed_10m", "visibility", "wave_period" -> d >= 0.0;
+            case "weather_code" -> d >= 0.0 && d <= 99.0 && d == Math.rint(d);
+            default -> true;
+        };
+    }
+
     private static int extractFields(
             JsonNode root, int idx, int timeSize, List<String> fields,
             Map<String, Object> vals, Map<String, String> units,
@@ -443,15 +475,18 @@ class WeatherProviderAdapter {
                 missing.add(f);
                 continue;
             }
+            // R01: Reject the entire field array if its length != hourly.time.size() — even if idx < arr.size()!
             if (timeSize > 0 && arr.size() != timeSize) {
                 lengthMismatch.add(f + "(" + arr.size() + "!=" + timeSize + ")");
+                missing.add(f);
+                continue;
             }
             if (idx >= arr.size()) {
                 missing.add(f);
                 continue;
             }
             JsonNode v = arr.get(idx);
-            if (v == null || v.isNull() || !v.isNumber()) {
+            if (!isValidNumericFieldValue(f, v)) {
                 missing.add(f);
                 continue;
             }
@@ -466,7 +501,7 @@ class WeatherProviderAdapter {
             extracted++;
         }
         if (!lengthMismatch.isEmpty()) {
-            warnings.add(label + " lệch độ dài mảng hourly: " + String.join(", ", lengthMismatch) + ".");
+            warnings.add(label + " lệch độ dài mảng hourly (bỏ qua giá trị): " + String.join(", ", lengthMismatch) + ".");
         }
         if (!missing.isEmpty() && extracted > 0) {
             warnings.add(label + " thiếu trường tại mốc giờ: " + String.join(", ", missing) + ".");

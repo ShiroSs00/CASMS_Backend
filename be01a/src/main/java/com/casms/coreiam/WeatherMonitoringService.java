@@ -445,9 +445,10 @@ class WeatherMonitoringService {
                             else alertsDeduped++;
                         }
 
-                        // W05: Field-specific safe resolution — ONLY resolve an open hazard alert when 100% of
-                        // sampled slots have verified data for THAT specific hazard's required field(s)!
-                        // Never resolve a wave alert when Marine timed out or returned null.
+                        // W05 + R03: Field-specific AND temporal-window-verified alert resolution.
+                        // ONLY resolve an open alert as cleared when 100% of sampled slots verify that hazard's
+                        // required field AND the alert's [affected_starts_at, affected_ends_at) is covered by the
+                        // current verified sweep window. Distinguish expired/ended windows from hazard recovery.
                         boolean waveVerifiedAll = !slotResults.isEmpty()
                                 && slotResults.stream().allMatch(r -> r.hasField("wave_height"));
                         boolean windVerifiedAll = !slotResults.isEmpty()
@@ -457,36 +458,46 @@ class WeatherMonitoringService {
                         boolean codeVerifiedAll = !slotResults.isEmpty()
                                 && slotResults.stream().allMatch(r -> r.hasField("weather_code"));
                         boolean fullCoverageAll = !slotResults.isEmpty() && fullCount == slotResults.size();
+                        Instant sweepWindowStart = sampleHours.isEmpty() ? effStart : sampleHours.get(0);
+                        Instant sweepWindowEnd = sampleHours.isEmpty() ? effEnd
+                                : sampleHours.get(sampleHours.size() - 1).plus(1, ChronoUnit.HOURS);
 
-                        if (waveVerifiedAll || windVerifiedAll || precipVerifiedAll || codeVerifiedAll || fullCoverageAll) {
-                            var openForStop = store.jdbc.queryForList("""
-                                    SELECT id, dedup_key, hazard_type, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
-                                    FROM casms_core.weather_alert
-                                    WHERE cruise_id = ? AND cruise_port_id = ? AND cruise_schedule_revision = ?
-                                      AND source_classification = 'MODEL_FORECAST'
-                                      AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
-                                    """, cruiseId, stopId, revBefore);
-                            for (var oa : openForStop) {
-                                String dk = string(oa, "dedup_key");
-                                String ht = string(oa, "hazard_type");
-                                if (!activeDedupKeysForStop.contains(dk)
-                                        && canResolveHazard(ht, waveVerifiedAll, windVerifiedAll, precipVerifiedAll, codeVerifiedAll, fullCoverageAll)) {
-                                    UUID aid = uuid(oa, "id");
-                                    int nextRev = integer(oa, "alert_revision") + 1;
-                                    String resolveNote = "FORECAST_DATA_GAP".equals(ht)
-                                            ? "Nguồn dự báo đã phục hồi đầy đủ Marine & Forecast cho toàn bộ khoảng lưu cảng."
-                                            : "Ngưỡng sàng lọc không còn vượt mức với đầy đủ dữ liệu xác minh trong toàn bộ khoảng lưu cảng.";
-                                    store.jdbc.update("""
-                                            UPDATE casms_core.weather_alert
-                                            SET alert_status = 'RESOLVED', resolved_at = ?, alert_revision = ?, updated_at = ?
-                                            WHERE id = ?
-                                            """, Timestamp.from(now), nextRev, Timestamp.from(now), aid);
-                                    appendHistory(aid, cruiseId, nextRev, "RESOLVED", "RESOLVED",
-                                            string(oa, "review_priority"), string(oa, "material_hash"),
-                                            instant(oa, "affected_starts_at"), instant(oa, "affected_ends_at"),
-                                            triggeredByActorId, resolveNote, now);
-                                    alertsResolved++;
+                        var openForStop = store.jdbc.queryForList("""
+                                SELECT id, dedup_key, hazard_type, alert_revision, review_priority, material_hash, affected_starts_at, affected_ends_at
+                                FROM casms_core.weather_alert
+                                WHERE cruise_id = ? AND cruise_port_id = ? AND cruise_schedule_revision = ?
+                                  AND source_classification = 'MODEL_FORECAST'
+                                  AND alert_status IN ('OPEN', 'ACKNOWLEDGED', 'REVIEW_REQUIRED')
+                                """, cruiseId, stopId, revBefore);
+                        for (var oa : openForStop) {
+                            String dk = string(oa, "dedup_key");
+                            if (activeDedupKeysForStop.contains(dk)) continue;
+                            String ht = string(oa, "hazard_type");
+                            Instant affStart = instant(oa, "affected_starts_at");
+                            Instant affEnd = instant(oa, "affected_ends_at");
+                            String decision = evaluateAlertResolution(
+                                    ht, affStart, affEnd, sweepWindowStart, sweepWindowEnd, now,
+                                    waveVerifiedAll, windVerifiedAll, precipVerifiedAll, codeVerifiedAll, fullCoverageAll);
+                            if (!"KEEP_OPEN".equals(decision)) {
+                                UUID aid = uuid(oa, "id");
+                                int nextRev = integer(oa, "alert_revision") + 1;
+                                String resolveNote;
+                                if ("RESOLVED_WINDOW_ENDED".equals(decision)) {
+                                    resolveNote = "Khoảng thời gian ảnh hưởng của cảnh báo đã kết thúc (nằm ngoài cửa sổ xác minh hiện hành; không kết luận nguy cơ lịch sử đã biến mất).";
+                                } else if ("FORECAST_DATA_GAP".equals(ht)) {
+                                    resolveNote = "Nguồn dự báo đã phục hồi đầy đủ Marine & Forecast cho toàn bộ khoảng thời gian ảnh hưởng.";
+                                } else {
+                                    resolveNote = "Ngưỡng sàng lọc không còn vượt mức với đầy đủ dữ liệu xác minh bao phủ toàn bộ khoảng thời gian ảnh hưởng.";
                                 }
+                                store.jdbc.update("""
+                                        UPDATE casms_core.weather_alert
+                                        SET alert_status = 'RESOLVED', resolved_at = ?, alert_revision = ?, updated_at = ?
+                                        WHERE id = ?
+                                        """, Timestamp.from(now), nextRev, Timestamp.from(now), aid);
+                                appendHistory(aid, cruiseId, nextRev, "RESOLVED", "RESOLVED",
+                                        string(oa, "review_priority"), string(oa, "material_hash"),
+                                        affStart, affEnd, triggeredByActorId, resolveNote, now);
+                                alertsResolved++;
                             }
                         }
                     }
@@ -1037,6 +1048,45 @@ class WeatherMonitoringService {
             case "FORECAST_DATA_GAP" -> fullCoverageAll;
             default -> fullCoverageAll;
         };
+    }
+
+    /**
+     * R03: Temporal-aware resolution decision for an open MODEL_FORECAST alert.
+     * - Returns "RESOLVED_CLEARED" ONLY when the alert's [affectedStartsAt, affectedEndsAt) is completely
+     *   covered by [sweepWindowStart, sweepWindowEnd) AND required field verification passed.
+     * - Returns "RESOLVED_WINDOW_ENDED" ONLY when the alert's affected window has already passed (<= now)
+     *   and is no longer covered by the current verification window (distinguishing window end from clearance).
+     * - Returns "KEEP_OPEN" in all other cases (including partial coverage or unverified future overlap).
+     */
+    static String evaluateAlertResolution(
+            String hazardType,
+            Instant affectedStartsAt,
+            Instant affectedEndsAt,
+            Instant sweepWindowStart,
+            Instant sweepWindowEnd,
+            Instant now,
+            boolean waveVerifiedAll,
+            boolean windVerifiedAll,
+            boolean precipVerifiedAll,
+            boolean codeVerifiedAll,
+            boolean fullCoverageAll) {
+        boolean fieldVerified = canResolveHazard(
+                hazardType, waveVerifiedAll, windVerifiedAll, precipVerifiedAll, codeVerifiedAll, fullCoverageAll);
+        boolean coveredBySweep = affectedStartsAt != null && affectedEndsAt != null
+                && sweepWindowStart != null && sweepWindowEnd != null
+                && !affectedStartsAt.isBefore(sweepWindowStart)
+                && !affectedEndsAt.isAfter(sweepWindowEnd);
+        if (coveredBySweep) {
+            return fieldVerified ? "RESOLVED_CLEARED" : "KEEP_OPEN";
+        }
+        // Alert window is outside current sweep verification window:
+        // Only close as RESOLVED_WINDOW_ENDED if the affected window has completely ended in the past (<= now)
+        // AND no remaining portion of it is still unverified in the active/future window.
+        if (affectedEndsAt != null && now != null && !affectedEndsAt.isAfter(now)
+                && sweepWindowStart != null && !affectedEndsAt.isAfter(sweepWindowStart)) {
+            return "RESOLVED_WINDOW_ENDED";
+        }
+        return "KEEP_OPEN";
     }
 
     List<ScreeningHit> screenSlot(WeatherProviderAdapter.ForecastResult res) {

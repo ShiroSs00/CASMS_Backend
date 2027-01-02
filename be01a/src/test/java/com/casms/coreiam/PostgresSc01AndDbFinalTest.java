@@ -714,6 +714,10 @@ class PostgresSc01AndDbFinalTest {
                     "SELECT count(*) FROM casms_core.weather_alert WHERE cruise_id = ? AND hazard_type = 'FORECAST_DATA_GAP' AND alert_status = 'OPEN'",
                     Integer.class, cruiseNear);
             assertThat(openGapCount).isEqualTo(1);
+            String partialRefCovState = jdbc.queryForObject(
+                    "SELECT values_json->>'coverageState' FROM casms_core.weather_reference WHERE cruise_id = ? ORDER BY fetched_at DESC LIMIT 1",
+                    String.class, cruiseNear);
+            assertThat(partialRefCovState).isEqualTo("PARTIAL");
 
             // Clear weather on FULL covered stay -> BOTH wave alert and FORECAST_DATA_GAP RESOLVED!
             weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> new WeatherProviderAdapter.ForecastResult(
@@ -726,6 +730,10 @@ class PostgresSc01AndDbFinalTest {
                     "SELECT count(*) FROM casms_core.weather_alert WHERE cruise_id = ? AND hazard_type = 'FORECAST_DATA_GAP' AND alert_status = 'OPEN'",
                     Integer.class, cruiseNear);
             assertThat(remainingOpenGap).isZero();
+            String fullRefCovState = jdbc.queryForObject(
+                    "SELECT values_json->>'coverageState' FROM casms_core.weather_reference WHERE cruise_id = ? ORDER BY fetched_at DESC LIMIT 1",
+                    String.class, cruiseNear);
+            assertThat(fullRefCovState).isEqualTo("FULL");
 
             // SC01-B: Unmapped bulletin region (empty affectedPortIds) -> UNMAPPED_REGION_REQUIRES_OPS_MAPPING, ZERO broadcast!
             var unmappedBul = expect("POST", "/api/ops/weather-bulletins", ops1, Map.ofEntries(

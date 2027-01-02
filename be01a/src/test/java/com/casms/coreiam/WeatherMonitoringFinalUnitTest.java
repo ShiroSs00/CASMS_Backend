@@ -343,4 +343,114 @@ class WeatherMonitoringFinalUnitTest {
         assertThat(src).contains("runMonitoringSweepInternal(\"SYSTEM_JOB\", actor.id());");
         assertThat(src).doesNotContain("PORT_ONLY_UNAVAILABLE:");
     }
+
+    @Test
+    void r01_lengthMismatchedArrayRejectedEvenWhenIndexExists_andInvalidNumbersRejected() throws Exception {
+        Instant now = vn(2027, 1, 2, 19, 0);
+        // Query 09:00 -> index 0 EXISTS in wave_height ([1.2]), but wave_height length (1) != time length (2)!
+        Instant slot0900 = vn(2027, 1, 5, 9, 0);
+        String marineMismatch = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["2027-01-05T09:00","2027-01-05T10:00"],"wave_height":[1.2]}}
+                """;
+        String forecastOk = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["2027-01-05T09:00","2027-01-05T10:00"],"wind_gusts_10m":[15.0,16.0],"precipitation":[0.0,0.0],"weather_code":[1,2]}}
+                """;
+        var res = adapter.parseOpenMeteoPayloads(marineMismatch, forecastOk, slot0900, now, List.of());
+        assertThat(res.availabilityStatus()).isEqualTo("AVAILABLE");
+        assertThat(res.coverageState()).isEqualTo("PARTIAL");
+        assertThat(res.hasFullScreeningCoverage()).isFalse();
+        assertThat(res.values()).doesNotContainKey("wave_height");
+        assertThat(res.missingScreeningFields()).containsExactly("wave_height");
+        assertThat(res.sourceWarning()).contains("lệch độ dài mảng hourly");
+
+        // Invalid numeric values (negative wave_height, WMO code > 99) -> rejected as missing, never substituted with 0
+        String marineNeg = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["2027-01-05T09:00"],"wave_height":[-0.5]}}
+                """;
+        String forecastBadCode = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["2027-01-05T09:00"],"wind_gusts_10m":[15.0],"precipitation":[0.0],"weather_code":[150]}}
+                """;
+        var invalidRes = adapter.parseOpenMeteoPayloads(marineNeg, forecastBadCode, slot0900, now, List.of());
+        assertThat(invalidRes.coverageState()).isEqualTo("PARTIAL");
+        assertThat(invalidRes.values()).doesNotContainKey("wave_height");
+        assertThat(invalidRes.values()).doesNotContainKey("weather_code");
+        assertThat(invalidRes.missingScreeningFields()).containsExactly("wave_height", "weather_code");
+    }
+
+    @Test
+    void r02_exactTimestampMatching_1430MustNotMatch1400_duplicateAndInvalidTimezoneRejected() {
+        Instant now = vn(2027, 1, 2, 19, 0);
+        Instant query1400 = vn(2027, 1, 5, 14, 0);
+        Instant query1415 = vn(2027, 1, 5, 14, 15);
+
+        // Provider returns 14:30 -> MUST NOT match 14:00 (or 14:15 truncated to 14:00)!
+        String abnormalTimePayload = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["2027-01-05T14:30"],"wave_height":[1.4]}}
+                """;
+        var r1 = adapter.parseOpenMeteoPayloads(abnormalTimePayload, null, query1400, now, List.of());
+        assertThat(r1.availabilityStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(r1.values()).isEmpty();
+        var r2 = adapter.parseOpenMeteoPayloads(abnormalTimePayload, null, query1415, now, List.of());
+        assertThat(r2.availabilityStatus()).isEqualTo("UNAVAILABLE");
+
+        // Duplicate timestamp in hourly.time -> rejected cleanly
+        String dupTimePayload = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["2027-01-05T14:00","2027-01-05T14:00"],"wave_height":[1.0,3.8]}}
+                """;
+        var rDup = adapter.parseOpenMeteoPayloads(dupTimePayload, null, query1400, now, List.of());
+        assertThat(rDup.availabilityStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(rDup.sourceWarning()).contains("trùng lặp timestamp");
+
+        // Invalid timezone & invalid timestamp -> fail-closed without crash
+        String badTzPayload = """
+                {"timezone":"Invalid/Zone","hourly":{"time":["2027-01-05T14:00"],"wave_height":[1.0]}}
+                """;
+        var rTz = adapter.parseOpenMeteoPayloads(badTzPayload, null, query1400, now, List.of());
+        assertThat(rTz.availabilityStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(rTz.sourceWarning()).contains("timezone không hợp lệ");
+
+        String badTimePayload = """
+                {"timezone":"Asia/Ho_Chi_Minh","hourly":{"time":["not-a-timestamp"],"wave_height":[1.0]}}
+                """;
+        var rBadTime = adapter.parseOpenMeteoPayloads(badTimePayload, null, query1400, now, List.of());
+        assertThat(rBadTime.availabilityStatus()).isEqualTo("UNAVAILABLE");
+        assertThat(rBadTime.sourceWarning()).contains("timestamp không hợp lệ");
+    }
+
+    @Test
+    void r03_temporalAlertResolution_distinguishesClearedVsWindowEndedVsUnverifiedOverlap() {
+        Instant now = vn(2027, 1, 5, 16, 0);
+        Instant sweepStart = vn(2027, 1, 5, 10, 0);
+        Instant sweepEnd = vn(2027, 1, 5, 18, 0);
+
+        // 1. Fully inside verified sweep + required field verified -> RESOLVED_CLEARED
+        assertThat(WeatherMonitoringService.evaluateAlertResolution(
+                "MODEL_HIGH_WAVE_INDICATED", vn(2027, 1, 5, 11, 0), vn(2027, 1, 5, 14, 0),
+                sweepStart, sweepEnd, now, true, true, true, true, true))
+                .isEqualTo("RESOLVED_CLEARED");
+
+        // 2. Inside sweep but required field NOT verified -> KEEP_OPEN
+        assertThat(WeatherMonitoringService.evaluateAlertResolution(
+                "MODEL_HIGH_WAVE_INDICATED", vn(2027, 1, 5, 11, 0), vn(2027, 1, 5, 14, 0),
+                sweepStart, sweepEnd, now, false, true, true, true, false))
+                .isEqualTo("KEEP_OPEN");
+
+        // 3. Extends past sweepEnd (unverified future portion) -> KEEP_OPEN even when sweep is FULL!
+        assertThat(WeatherMonitoringService.evaluateAlertResolution(
+                "MODEL_HIGH_WAVE_INDICATED", vn(2027, 1, 5, 12, 0), vn(2027, 1, 5, 20, 0),
+                sweepStart, sweepEnd, now, true, true, true, true, true))
+                .isEqualTo("KEEP_OPEN");
+
+        // 4. Completely ended in the past before sweepStart -> RESOLVED_WINDOW_ENDED (NOT RESOLVED_CLEARED!)
+        assertThat(WeatherMonitoringService.evaluateAlertResolution(
+                "MODEL_HIGH_WAVE_INDICATED", vn(2027, 1, 5, 6, 0), vn(2027, 1, 5, 9, 0),
+                sweepStart, sweepEnd, now, true, true, true, true, true))
+                .isEqualTo("RESOLVED_WINDOW_ENDED");
+
+        // 5. Partially before sweepStart & overlapping active sweep -> KEEP_OPEN (earlier portion unverified)
+        assertThat(WeatherMonitoringService.evaluateAlertResolution(
+                "MODEL_HIGH_WAVE_INDICATED", vn(2027, 1, 5, 8, 0), vn(2027, 1, 5, 12, 0),
+                sweepStart, sweepEnd, now, true, true, true, true, true))
+                .isEqualTo("KEEP_OPEN");
+    }
 }
