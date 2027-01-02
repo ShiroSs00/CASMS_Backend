@@ -2316,21 +2316,39 @@ class ItineraryService {
             BigDecimal lon = (BigDecimal) s.get("longitude");
             Instant validAt = instant(s, "arrival_at");
             var res = weatherAdapter.fetchForecast(lat, lon, validAt, now);
+            String covState = res.coverageState();
+            Map<String, Object> refValues = new LinkedHashMap<>(res.values());
+            refValues.put("coverageState", covState);
+            refValues.put("sampledHours", 1);
+            refValues.put("fullHours", res.hasFullScreeningCoverage() ? 1 : 0);
+            refValues.put("partialHours", "PARTIAL".equals(covState) ? 1 : 0);
+            if (!res.missingScreeningFields().isEmpty()) {
+                refValues.put("missingScreeningFields", res.missingScreeningFields());
+            }
+            String covNote = switch (covState) {
+                case "FULL" -> "PORT_ONLY: phủ đủ 1/1 mốc giờ tại thời điểm đến (đủ Marine & Forecast).";
+                case "PARTIAL" -> "PORT_ONLY_PARTIAL: dữ liệu một phần tại thời điểm đến — thiếu: "
+                        + String.join(", ", res.missingScreeningFields()) + ".";
+                case "OUTSIDE_HORIZON" -> "Ngoài chân trời dự báo 7 ngày tại khu vực cảng.";
+                case "STALE" -> "Dữ liệu dự báo thời tiết đã cũ tại khu vực cảng.";
+                default -> "Chưa có dữ liệu dự báo thời tiết khả dụng tại khu vực cảng.";
+            };
             UUID id = UUID.randomUUID();
             store.jdbc.update("""
                     INSERT INTO casms_core.weather_reference(
                         id, cruise_id, cruise_port_id, provider_source, location_label,
                         latitude, longitude, forecast_valid_at, forecast_issued_at, fetched_at,
                         values_json, units_json, availability_status, source_warning, created_by,
-                        source_origin, source_classification, coverage_scope, cruise_schedule_revision)
+                        source_origin, source_classification, coverage_scope, cruise_schedule_revision,
+                        coverage_note)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb), CAST(? AS jsonb), ?, ?, ?,
-                        'MANUAL_USER', 'MODEL_FORECAST', 'PORT_ONLY', ?)
+                        'MANUAL_USER', 'MODEL_FORECAST', 'PORT_ONLY', ?, ?)
                     """, id, cruiseId, uuid(s, "stop_id"), res.providerSource(),
                     string(s, "code") + " - " + string(s, "name"),
                     lat, lon, Timestamp.from(res.forecastValidAt()),
                     res.forecastIssuedAt() == null ? null : Timestamp.from(res.forecastIssuedAt()),
-                    Timestamp.from(res.fetchedAt()), encode(res.values()), encode(res.units()),
-                    res.availabilityStatus(), res.sourceWarning(), actor.id(), scheduleRev);
+                    Timestamp.from(res.fetchedAt()), encode(refValues), encode(res.units()),
+                    res.availabilityStatus(), res.sourceWarning(), actor.id(), scheduleRev, covNote);
             created.add(toWeatherRefView(store.one("""
                     SELECT id, cruise_id, cruise_port_id, cruise_leg_id, provider_source, location_label,
                            latitude, longitude, forecast_valid_at, forecast_issued_at, fetched_at,

@@ -626,7 +626,8 @@ class PostgresSc01AndDbFinalTest {
                         && validAt.isBefore(Instant.parse("2027-07-11T15:00:00Z"));
                 return new WeatherProviderAdapter.ForecastResult(
                         "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
-                        Map.of("wave_height", midStayHazard ? 2.7 : 0.6), Map.of("wave_height", "m"), "Deterministic full-stay fixture");
+                        Map.of("wave_height", midStayHazard ? 2.7 : 0.6, "wind_gusts_10m", 15.0, "precipitation", 0.0, "weather_code", 1),
+                        Map.of("wave_height", "m"), "Deterministic full-stay fixture");
             });
 
             var run1 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
@@ -654,7 +655,8 @@ class PostgresSc01AndDbFinalTest {
                         && validAt.isBefore(Instant.parse("2027-07-11T15:00:00Z"));
                 return new WeatherProviderAdapter.ForecastResult(
                         "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
-                        Map.of("wave_height", midStayHazard ? 2.8 : 0.6), Map.of("wave_height", "m"), "Insignificant jitter");
+                        Map.of("wave_height", midStayHazard ? 2.8 : 0.6, "wind_gusts_10m", 15.0, "precipitation", 0.0, "weather_code", 1),
+                        Map.of("wave_height", "m"), "Insignificant jitter");
             });
             var run2 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
             assertThat(run2.path("alertsCreated").asInt()).isZero();
@@ -673,7 +675,8 @@ class PostgresSc01AndDbFinalTest {
                         && validAt.isBefore(Instant.parse("2027-07-11T15:00:00Z"));
                 return new WeatherProviderAdapter.ForecastResult(
                         "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
-                        Map.of("wave_height", midStayHazard ? 3.9 : 0.6), Map.of("wave_height", "m"), "Escalation fixture");
+                        Map.of("wave_height", midStayHazard ? 3.9 : 0.6, "wind_gusts_10m", 15.0, "precipitation", 0.0, "weather_code", 1),
+                        Map.of("wave_height", "m"), "Escalation fixture");
             });
             var run3 = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
             assertThat(run3.path("alertsUpdatedOrReopened").asInt()).isGreaterThanOrEqualTo(1);
@@ -696,12 +699,44 @@ class PostgresSc01AndDbFinalTest {
             var history = expect("GET", "/api/ops/weather-alerts/" + alertId + "/history", ops1, null, 200);
             assertThat(history.size()).isGreaterThanOrEqualTo(4);
 
-            // Clear weather on full covered stay -> RESOLVED!
+            // WEATHER-BE-FINAL-01 (W04/W05): Marine missing (PARTIAL coverage) MUST NOT resolve open wave alert
+            // and MUST surface FORECAST_DATA_GAP until Marine recovers!
             weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> new WeatherProviderAdapter.ForecastResult(
                     "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
-                    Map.of("wave_height", 0.5), Map.of("wave_height", "m"), "Cleared fixture"));
+                    Map.of("wind_gusts_10m", 12.0, "precipitation", 0.0, "weather_code", 1),
+                    Map.of("wind_gusts_10m", "km/h"), "Marine unavailable fixture"));
+            var runPartial = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
+            assertThat(runPartial.path("alertsResolved").asInt()).isZero();
+            String waveStatusDuringGap = jdbc.queryForObject(
+                    "SELECT alert_status FROM casms_core.weather_alert WHERE id = ?", String.class, alertId);
+            assertThat(waveStatusDuringGap).isEqualTo("ACKNOWLEDGED");
+            int openGapCount = jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.weather_alert WHERE cruise_id = ? AND hazard_type = 'FORECAST_DATA_GAP' AND alert_status = 'OPEN'",
+                    Integer.class, cruiseNear);
+            assertThat(openGapCount).isEqualTo(1);
+            int partialRefCount = jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.weather_reference WHERE cruise_id = ? AND values_json->>'coverageState' = 'PARTIAL'",
+                    Integer.class, cruiseNear);
+            assertThat(partialRefCount).isEqualTo(1);
+            int fullRefBeforeClear = jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.weather_reference WHERE cruise_id = ? AND values_json->>'coverageState' = 'FULL'",
+                    Integer.class, cruiseNear);
+
+            // Clear weather on FULL covered stay -> BOTH wave alert and FORECAST_DATA_GAP RESOLVED!
+            weatherAdapter.setOverrideFetcher((lat, lon, validAt, now) -> new WeatherProviderAdapter.ForecastResult(
+                    "TEST_FIXTURE_OPEN_METEO", "AVAILABLE", validAt, null, now,
+                    Map.of("wave_height", 0.5, "wind_gusts_10m", 12.0, "precipitation", 0.0, "weather_code", 1),
+                    Map.of("wave_height", "m"), "Cleared fixture"));
             var runClear = expect("POST", "/api/ops/weather-monitoring/run", ops1, null, 200);
-            assertThat(runClear.path("alertsResolved").asInt()).isGreaterThanOrEqualTo(1);
+            assertThat(runClear.path("alertsResolved").asInt()).isGreaterThanOrEqualTo(2);
+            int remainingOpenGap = jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.weather_alert WHERE cruise_id = ? AND hazard_type = 'FORECAST_DATA_GAP' AND alert_status = 'OPEN'",
+                    Integer.class, cruiseNear);
+            assertThat(remainingOpenGap).isZero();
+            int fullRefAfterClear = jdbc.queryForObject(
+                    "SELECT count(*) FROM casms_core.weather_reference WHERE cruise_id = ? AND values_json->>'coverageState' = 'FULL'",
+                    Integer.class, cruiseNear);
+            assertThat(fullRefAfterClear).isEqualTo(fullRefBeforeClear + 1);
 
             // SC01-B: Unmapped bulletin region (empty affectedPortIds) -> UNMAPPED_REGION_REQUIRES_OPS_MAPPING, ZERO broadcast!
             var unmappedBul = expect("POST", "/api/ops/weather-bulletins", ops1, Map.ofEntries(

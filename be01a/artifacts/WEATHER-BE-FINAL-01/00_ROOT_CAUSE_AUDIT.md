@@ -1,0 +1,17 @@
+# CASMS — WEATHER-BE-FINAL-01 Root Cause Audit (`00_ROOT_CAUSE_AUDIT`)
+
+- **Repository:** `ShiroSs00/CASMS_Backend` (`fix/weather-be-final-01`)
+- **Base `origin/main` SHA:** `75224c7eec3dd10d4af5170ce825474578cde056` (preserving PR #163, #164, #165; Flyway V52, 107 tables, 326 HTTP ops)
+- **Online Incident:** `2027-01-02` OPS manual sweep on `OV-2701-0211`, `OV-2701-0212`, `OV-2701-0213`, `OV-2701-0214` produced repeated `FORECAST_DATA_GAP` alerts reporting missing Marine & Forecast timestamps on `2027-01-08`–`2027-01-09` (specifically `00:00`, `12:00`, `13:00`, `14:00`, `15:00` on `2027-01-09`).
+
+## Root Causes Identified
+
+| ID | Component & Location | Root Cause | Real-World Impact |
+| :--- | :--- | :--- | :--- |
+| **W01-A** | `WeatherProviderAdapter.java` (Marine/Forecast URL) | Business horizon is rolling `[now - 6h, now + 7d]`, but Open-Meteo was queried with `forecast_days=7` (7 **calendar days** in `Asia/Ho_Chi_Minh`). At `2027-01-02 19:00 +07:00`, `now + 7d = 2027-01-09 19:00`, while `forecast_days=7` ended at `2027-01-08 23:00`. | Every in-horizon slot on `2027-01-09` (`00:00`, `12:00`, `13:00`, `14:00`, `15:00`, .. `19:00`) missed `hourly.time` → `UNAVAILABLE` → false `FORECAST_DATA_GAP` alerts on all 4 cruises. |
+| **W01-B** | `WeatherProviderAdapter.java` (missing `past_days`) | Provider URL omitted `past_days`. When `now` is between `00:00` and `05:59` VN time, `now - 6h` falls on the **previous calendar day**, which `past_days=0` does not return. | False `UNAVAILABLE` / `FORECAST_DATA_GAP` for active stops in the 6-hour lookback window across midnight. |
+| **W02** | `WeatherMonitoringService.buildStayHourlySlots` | Hardcoded `168`-slot cap (`for (int i = 0; i < 168 ...)`) truncated stays spanning `[now - 6h, now + 7d]` (`174–175` hours); `end.minusSeconds(1)` could also mis-handle sub-second instants. | Last 6–7 hours of long/multi-day stays silently dropped from screening. |
+| **W03** | `WeatherProviderAdapter.fetchForecast` | Checked `validAt.isBefore(now.minus(6, HOURS))` after `buildStayHourlySlots` truncated an in-window arrival down to top-of-hour (e.g., `now=19:30`, `arr=13:45` truncated to `13:00 < 13:30`). | Active boundary hour falsely classified as `STALE` and raised false `FORECAST_DATA_GAP`. |
+| **W04** | `WeatherProviderAdapter` + `WeatherMonitoringService` | Any slot with 1+ extracted field returned `availabilityStatus=AVAILABLE`; `WeatherMonitoringService` treated `availCount == slotResults.size()` as FULL coverage even when Marine was 100% down. | Masked partial coverage as FULL (`PORT_ONLY: phủ đủ ...`) and failed to warn OPS that Marine (`wave_height`) was missing. |
+| **W05** | `WeatherMonitoringService.runMonitoringSweepInternal` | Blanket resolution `if (availCount == slotResults.size())` resolved ALL open model alerts (including `MODEL_HIGH_WAVE_INDICATED`) even when `wave_height` was missing due to Marine outage/null. | Unsafe silent resolution of wave hazard alerts without wave evidence. |
+| **W06 / W07** | `WeatherProviderAdapter.fetchOrUseCache` & `extractFields` | (1) Cached ANY non-blank HTTP 200 payload for `600s` without validating JSON structure, `error:true`, `hourly.time`, or non-null numeric fields; (2) Cache key `lat,lon` omitted VN calendar date, `past_days`/`forecast_days`, and timezone; (3) Did not flag array length mismatches against `hourly.time.size()`. | All-null/malformed HTTP 200 responses poisoned cache for 10 minutes; midnight rollover served yesterday's calendar-day window for up to 10 minutes. |
