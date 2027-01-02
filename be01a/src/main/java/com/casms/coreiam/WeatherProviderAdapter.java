@@ -22,15 +22,17 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * ITX-09 + SC-BE08 Weather Reference Provider Adapter.
+ * ITX-09 + SC-BE08 + WEATHER-BE-FINAL-01 Weather Reference Provider Adapter.
  *
  * Reference providers:
- * - Open-Meteo Marine API (wave_height, wave_direction, wave_period; 7-day horizon)
- * - Open-Meteo Forecast API (precipitation, rain, showers, weather_code, wind_speed_10m, wind_gusts_10m, visibility)
+ * - Open-Meteo Marine API (wave_height, wave_direction, wave_period; past_days=1, forecast_days=8)
+ * - Open-Meteo Forecast API (precipitation, rain, showers, weather_code, wind_speed_10m, wind_gusts_10m, visibility; past_days=1, forecast_days=8)
  *
  * Invariants:
+ * - Business monitoring horizon remains strictly [now - 6h, now + 7d] in Asia/Ho_Chi_Minh.
+ * - Provider requests use past_days=1 & forecast_days=8 so rolling 7-day + 6-hour lookback across midnight never misses calendar-day boundaries.
  * - Selects the exact hourly timestamp matching forecastValidAt in Asia/Ho_Chi_Minh (NEVER index 0).
- * - Never substitutes 0.0 for missing/null values and never marks empty/missing arrays AVAILABLE.
+ * - Never substitutes 0.0 for missing/null values, validates array lengths, and never caches invalid/all-null HTTP 200 payloads for 600s.
  * - forecastIssuedAt reflects actual provider-reported model run/issue time, or null when unreported (NEVER fetchedAt).
  * - Never classifies SAFE/UNSAFE, never auto-cancels cruises, and never conflates model codes with official warnings.
  */
@@ -38,11 +40,16 @@ import org.springframework.stereotype.Component;
 class WeatherProviderAdapter {
     static final String PROVIDER_NAME = "OPEN_METEO_MARINE_FORECAST";
     static final long FORECAST_HORIZON_DAYS = 7L;
+    static final long LOOKBACK_HOURS = 6L;
+    static final int PROVIDER_PAST_DAYS = 1;
+    static final int PROVIDER_FORECAST_DAYS = 8;
     static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
-    private static final List<String> MARINE_FIELDS = List.of("wave_height", "wave_direction", "wave_period");
-    private static final List<String> FORECAST_FIELDS = List.of(
+    static final List<String> MARINE_FIELDS = List.of("wave_height", "wave_direction", "wave_period");
+    static final List<String> FORECAST_FIELDS = List.of(
             "precipitation", "rain", "showers", "weather_code", "wind_speed_10m", "wind_gusts_10m", "visibility");
+    static final List<String> REQUIRED_SCREENING_FIELDS = List.of(
+            "wave_height", "wind_gusts_10m", "precipitation", "weather_code");
 
     record ForecastResult(
             String providerSource,
@@ -53,10 +60,44 @@ class WeatherProviderAdapter {
             Map<String, Object> values,
             Map<String, String> units,
             String sourceWarning
-    ) {}
+    ) {
+        boolean hasField(String field) {
+            return "AVAILABLE".equals(availabilityStatus) && values != null && values.get(field) instanceof Number;
+        }
+
+        List<String> missingScreeningFields() {
+            if (!"AVAILABLE".equals(availabilityStatus)) {
+                return REQUIRED_SCREENING_FIELDS;
+            }
+            List<String> missing = new ArrayList<>();
+            for (String f : REQUIRED_SCREENING_FIELDS) {
+                if (!hasField(f)) {
+                    missing.add(f);
+                }
+            }
+            return List.copyOf(missing);
+        }
+
+        boolean hasFullScreeningCoverage() {
+            return "AVAILABLE".equals(availabilityStatus) && missingScreeningFields().isEmpty();
+        }
+
+        String coverageState() {
+            if (!"AVAILABLE".equals(availabilityStatus)) {
+                return availabilityStatus;
+            }
+            return missingScreeningFields().isEmpty() ? "FULL" : "PARTIAL";
+        }
+    }
 
     interface WeatherFetcher {
         ForecastResult fetch(BigDecimal latitude, BigDecimal longitude, Instant validAt, Instant now);
+    }
+
+    record HttpTransportResponse(int statusCode, String body, String retryAfterHeader) {}
+
+    interface HttpTransport {
+        HttpTransportResponse get(String url, Duration timeout) throws Exception;
     }
 
     private record CachedSourcePayload(String body, String warning, Instant expiresAt) {}
@@ -73,6 +114,7 @@ class WeatherProviderAdapter {
     private final java.util.concurrent.ConcurrentHashMap<String, CachedSourcePayload> forecastCache =
             new java.util.concurrent.ConcurrentHashMap<>();
     private volatile WeatherFetcher overrideFetcher;
+    private volatile HttpTransport overrideTransport;
 
     WeatherProviderAdapter(
             @Value("${casms.weather.open-meteo.enabled:false}") boolean liveEnabled,
@@ -95,6 +137,20 @@ class WeatherProviderAdapter {
         this.overrideFetcher = null;
     }
 
+    /** Test-only hook for deterministic HTTP-level mocking (URL, status, Retry-After, timeout, caching). */
+    void setOverrideTransport(HttpTransport transport) {
+        this.overrideTransport = transport;
+    }
+
+    void resetOverrideTransport() {
+        this.overrideTransport = null;
+    }
+
+    void clearCaches() {
+        marineCache.clear();
+        forecastCache.clear();
+    }
+
     ForecastResult fetchForecast(BigDecimal latitude, BigDecimal longitude, Instant validAt, Instant now) {
         if (overrideFetcher != null) {
             return overrideFetcher.fetch(latitude, longitude, validAt, now);
@@ -108,7 +164,11 @@ class WeatherProviderAdapter {
                     Map.of(), Map.of(),
                     "Thời điểm dự kiến vượt quá chân trời dự báo 7 ngày của Open-Meteo.");
         }
-        if (validAt.isBefore(now.minus(6, ChronoUnit.HOURS))) {
+        // W03: Evaluate lookback against the hourly slot window [slotStart, slotStart + 1h) so truncating
+        // an in-window timestamp down to top-of-hour never falsely marks an active boundary hour STALE.
+        Instant lookbackStart = now.minus(LOOKBACK_HOURS, ChronoUnit.HOURS);
+        Instant slotEnd = truncateToVnHour(validAt).plus(1, ChronoUnit.HOURS);
+        if (!slotEnd.isAfter(lookbackStart)) {
             return new ForecastResult(PROVIDER_NAME, "STALE", validAt, null, now,
                     Map.of(), Map.of(), "Mốc thời gian tham chiếu đã qua hoặc quá cũ.");
         }
@@ -116,19 +176,24 @@ class WeatherProviderAdapter {
             return new ForecastResult(PROVIDER_NAME, "UNAVAILABLE", validAt, null, now,
                     Map.of(), Map.of(), "Kết nối live Open-Meteo đang tắt (fail-closed mặc định).");
         }
-        // BE-26: Cache Marine and Forecast independently per (lat, lon).
-        // Only valid HTTP 200 payloads are cached for 600s; errors/429 use short bounded backoff (respecting Retry-After).
-        String locKey = latitude.stripTrailingZeros().toPlainString() + "," + longitude.stripTrailingZeros().toPlainString();
+        // W01 + W07: Cache Marine and Forecast independently per (lat, lon, VN calendar date, range, timezone).
+        // Provider requests use past_days=1 & forecast_days=8 so rolling [now-6h, now+7d] across midnight/7-day boundary
+        // is fully covered without expanding the 7-day business horizon.
+        String coordKey = latitude.stripTrailingZeros().toPlainString() + "," + longitude.stripTrailingZeros().toPlainString();
+        String cacheKey = coordKey + "|" + now.atZone(VN_ZONE).toLocalDate()
+                + "|p" + PROVIDER_PAST_DAYS + "_f" + PROVIDER_FORECAST_DAYS + "|" + VN_ZONE.getId();
         String marineUrl = "https://marine-api.open-meteo.com/v1/marine?latitude=" + latitude
                 + "&longitude=" + longitude
-                + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+                + "&hourly=wave_height,wave_direction,wave_period&timezone=Asia%2FHo_Chi_Minh"
+                + "&past_days=" + PROVIDER_PAST_DAYS + "&forecast_days=" + PROVIDER_FORECAST_DAYS;
         String forecastUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + latitude
                 + "&longitude=" + longitude
                 + "&hourly=precipitation,rain,showers,weather_code,wind_speed_10m,wind_gusts_10m,visibility"
-                + "&timezone=Asia%2FHo_Chi_Minh&forecast_days=7";
+                + "&timezone=Asia%2FHo_Chi_Minh"
+                + "&past_days=" + PROVIDER_PAST_DAYS + "&forecast_days=" + PROVIDER_FORECAST_DAYS;
 
-        CachedSourcePayload marine = fetchOrUseCache(marineCache, locKey, marineUrl, "Open-Meteo Marine", now);
-        CachedSourcePayload forecast = fetchOrUseCache(forecastCache, locKey, forecastUrl, "Open-Meteo Forecast", now);
+        CachedSourcePayload marine = fetchOrUseCache(marineCache, cacheKey, marineUrl, "Open-Meteo Marine", MARINE_FIELDS, now);
+        CachedSourcePayload forecast = fetchOrUseCache(forecastCache, cacheKey, forecastUrl, "Open-Meteo Forecast", FORECAST_FIELDS, now);
         List<String> fetchWarnings = new ArrayList<>();
         if (marine.warning() != null) fetchWarnings.add(marine.warning());
         if (forecast.warning() != null) fetchWarnings.add(forecast.warning());
@@ -137,28 +202,30 @@ class WeatherProviderAdapter {
 
     private CachedSourcePayload fetchOrUseCache(
             java.util.concurrent.ConcurrentHashMap<String, CachedSourcePayload> cache,
-            String locKey, String url, String sourceLabel, Instant now) {
-        CachedSourcePayload existing = cache.get(locKey);
+            String cacheKey, String url, String sourceLabel, List<String> expectedFields, Instant now) {
+        CachedSourcePayload existing = cache.get(cacheKey);
         if (existing != null && existing.expiresAt().isAfter(now)) {
             return existing;
         }
-        return cache.compute(locKey, (k, cur) -> {
+        return cache.compute(cacheKey, (k, cur) -> {
             if (cur != null && cur.expiresAt().isAfter(now)) {
                 return cur;
             }
             try {
-                HttpResponse<String> resp = http.send(
-                        HttpRequest.newBuilder(URI.create(url))
-                                .timeout(Duration.ofMillis(Math.max(500, timeoutMs))).GET().build(),
-                        HttpResponse.BodyHandlers.ofString());
+                Duration reqTimeout = Duration.ofMillis(Math.max(500, timeoutMs));
+                HttpTransportResponse resp = performGet(url, reqTimeout);
                 if (resp.statusCode() == 200 && resp.body() != null && !resp.body().isBlank()) {
-                    return new CachedSourcePayload(resp.body(), null, now.plusSeconds(SUCCESS_CACHE_TTL_SECONDS));
+                    String validationError = validateHttp200Payload(resp.body(), expectedFields, sourceLabel);
+                    if (validationError == null) {
+                        return new CachedSourcePayload(resp.body(), null, now.plusSeconds(SUCCESS_CACHE_TTL_SECONDS));
+                    }
+                    // W07: Never cache malformed/error/all-null HTTP 200 payloads for 600s!
+                    return new CachedSourcePayload(null, validationError, now.plusSeconds(FAILURE_BACKOFF_SECONDS));
                 }
                 long backoff = FAILURE_BACKOFF_SECONDS;
-                var retryAfter = resp.headers().firstValue("Retry-After");
-                if (retryAfter.isPresent()) {
+                if (resp.retryAfterHeader() != null && !resp.retryAfterHeader().isBlank()) {
                     try {
-                        long ra = Long.parseLong(retryAfter.get().trim());
+                        long ra = Long.parseLong(resp.retryAfterHeader().trim());
                         backoff = Math.max(5L, Math.min(MAX_RETRY_AFTER_SECONDS, ra));
                     } catch (NumberFormatException ignored) {}
                 }
@@ -168,6 +235,60 @@ class WeatherProviderAdapter {
                         now.plusSeconds(FAILURE_BACKOFF_SECONDS));
             }
         });
+    }
+
+    private HttpTransportResponse performGet(String url, Duration timeout) throws Exception {
+        HttpTransport transport = overrideTransport;
+        if (transport != null) {
+            return transport.get(url, timeout);
+        }
+        HttpResponse<String> resp = http.send(
+                HttpRequest.newBuilder(URI.create(url)).timeout(timeout).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        return new HttpTransportResponse(
+                resp.statusCode(),
+                resp.body(),
+                resp.headers().firstValue("Retry-After").orElse(null));
+    }
+
+    /**
+     * Validates an HTTP 200 response body before admitting it into the 600s success cache.
+     * Returns null when structurally valid with at least one numeric value, or an error description otherwise.
+     */
+    private String validateHttp200Payload(String body, List<String> expectedFields, String sourceLabel) {
+        try {
+            JsonNode root = json.readTree(body);
+            if (!root.isObject()) {
+                return sourceLabel + " payload không phải JSON object.";
+            }
+            if (root.path("error").asBoolean(false)) {
+                String reason = root.path("reason").asText("provider error");
+                return sourceLabel + " báo lỗi: " + reason;
+            }
+            JsonNode timeArr = root.path("hourly").path("time");
+            if (!timeArr.isArray() || timeArr.isEmpty()) {
+                return sourceLabel + " thiếu mảng hourly.time.";
+            }
+            boolean hasAnyNumeric = false;
+            JsonNode hourly = root.path("hourly");
+            for (String field : expectedFields) {
+                JsonNode arr = hourly.path(field);
+                if (!arr.isArray()) continue;
+                for (int i = 0; i < arr.size(); i++) {
+                    if (arr.get(i) != null && arr.get(i).isNumber()) {
+                        hasAnyNumeric = true;
+                        break;
+                    }
+                }
+                if (hasAnyNumeric) break;
+            }
+            if (!hasAnyNumeric) {
+                return sourceLabel + " trả toàn bộ giá trị null/rỗng cho các trường dự báo.";
+            }
+            return null;
+        } catch (Exception ex) {
+            return sourceLabel + " JSON không hợp lệ: " + ex.getClass().getSimpleName();
+        }
     }
 
     /**
@@ -189,13 +310,18 @@ class WeatherProviderAdapter {
         if (marineBody != null && !marineBody.isBlank()) {
             try {
                 JsonNode root = json.readTree(marineBody);
-                Instant iss = parseOptionalIssuedAt(root);
-                if (iss != null) reportedIssuedAt = iss;
-                int idx = findHourlyIndex(root, targetHour);
-                if (idx < 0) {
-                    warnings.add("Marine response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                if (root.path("error").asBoolean(false)) {
+                    warnings.add("Marine báo lỗi: " + root.path("reason").asText("provider error"));
                 } else {
-                    marineExtracted = extractFields(root, idx, MARINE_FIELDS, vals, units, warnings, "Marine");
+                    Instant iss = parseOptionalIssuedAt(root);
+                    if (iss != null) reportedIssuedAt = iss;
+                    int timeSize = root.path("hourly").path("time").isArray() ? root.path("hourly").path("time").size() : 0;
+                    int idx = findHourlyIndex(root, targetHour);
+                    if (idx < 0) {
+                        warnings.add("Marine response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                    } else {
+                        marineExtracted = extractFields(root, idx, timeSize, MARINE_FIELDS, vals, units, warnings, "Marine");
+                    }
                 }
             } catch (Exception ex) {
                 warnings.add("Marine JSON không hợp lệ: " + ex.getClass().getSimpleName());
@@ -205,15 +331,20 @@ class WeatherProviderAdapter {
         if (forecastBody != null && !forecastBody.isBlank()) {
             try {
                 JsonNode root = json.readTree(forecastBody);
-                Instant iss = parseOptionalIssuedAt(root);
-                if (iss != null && reportedIssuedAt == null) reportedIssuedAt = iss;
-                int idx = findHourlyIndex(root, targetHour);
-                if (idx < 0) {
-                    warnings.add("Forecast response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                if (root.path("error").asBoolean(false)) {
+                    warnings.add("Forecast báo lỗi: " + root.path("reason").asText("provider error"));
                 } else {
-                    forecastExtracted = extractFields(root, idx, FORECAST_FIELDS, vals, units, warnings, "Forecast");
-                    if (vals.containsKey("precipitation") || vals.containsKey("rain") || vals.containsKey("showers")) {
-                        vals.put("precipitation_semantics", "PRECEDING_HOUR_SUM");
+                    Instant iss = parseOptionalIssuedAt(root);
+                    if (iss != null && reportedIssuedAt == null) reportedIssuedAt = iss;
+                    int timeSize = root.path("hourly").path("time").isArray() ? root.path("hourly").path("time").size() : 0;
+                    int idx = findHourlyIndex(root, targetHour);
+                    if (idx < 0) {
+                        warnings.add("Forecast response thiếu mốc giờ khớp " + targetHour.atZone(VN_ZONE) + ".");
+                    } else {
+                        forecastExtracted = extractFields(root, idx, timeSize, FORECAST_FIELDS, vals, units, warnings, "Forecast");
+                        if (vals.containsKey("precipitation") || vals.containsKey("rain") || vals.containsKey("showers")) {
+                            vals.put("precipitation_semantics", "PRECEDING_HOUR_SUM");
+                        }
                     }
                 }
             } catch (Exception ex) {
@@ -242,7 +373,7 @@ class WeatherProviderAdapter {
                 Map.copyOf(vals), Map.copyOf(units), combinedWarn);
     }
 
-    private static Instant truncateToVnHour(Instant instant) {
+    static Instant truncateToVnHour(Instant instant) {
         ZonedDateTime zdt = instant.atZone(VN_ZONE).truncatedTo(ChronoUnit.HOURS);
         return zdt.toInstant();
     }
@@ -298,16 +429,24 @@ class WeatherProviderAdapter {
     }
 
     private static int extractFields(
-            JsonNode root, int idx, List<String> fields,
+            JsonNode root, int idx, int timeSize, List<String> fields,
             Map<String, Object> vals, Map<String, String> units,
             List<String> warnings, String label) {
         JsonNode hourly = root.path("hourly");
         JsonNode hourlyUnits = root.path("hourly_units");
         int extracted = 0;
         List<String> missing = new ArrayList<>();
+        List<String> lengthMismatch = new ArrayList<>();
         for (String f : fields) {
             JsonNode arr = hourly.path(f);
-            if (!arr.isArray() || idx >= arr.size()) {
+            if (!arr.isArray()) {
+                missing.add(f);
+                continue;
+            }
+            if (timeSize > 0 && arr.size() != timeSize) {
+                lengthMismatch.add(f + "(" + arr.size() + "!=" + timeSize + ")");
+            }
+            if (idx >= arr.size()) {
                 missing.add(f);
                 continue;
             }
@@ -325,6 +464,9 @@ class WeatherProviderAdapter {
                 units.put(f, hourlyUnits.path(f).asText());
             }
             extracted++;
+        }
+        if (!lengthMismatch.isEmpty()) {
+            warnings.add(label + " lệch độ dài mảng hourly: " + String.join(", ", lengthMismatch) + ".");
         }
         if (!missing.isEmpty() && extracted > 0) {
             warnings.add(label + " thiếu trường tại mốc giờ: " + String.join(", ", missing) + ".");

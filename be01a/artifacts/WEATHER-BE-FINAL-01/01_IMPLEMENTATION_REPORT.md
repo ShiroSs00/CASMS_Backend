@@ -1,0 +1,15 @@
+# CASMS — WEATHER-BE-FINAL-01 Implementation Report (`01_IMPLEMENTATION_REPORT`)
+
+- **Branch:** `fix/weather-be-final-01`
+- **Database / Schema Impact:** **None** (zero Flyway migrations; V52, 107 tables, 198 ACL unchanged; DB `availability_status` CHECK constraint `('AVAILABLE','STALE','UNAVAILABLE','OUTSIDE_HORIZON')` strictly preserved).
+- **HTTP API Contract Impact:** **Backward-compatible** (zero endpoint/method/DTO breaking changes; 326 HTTP operations unchanged; `weather_reference.values_json` adds additive `coverageState`, `fullHours`, `partialHours` metadata).
+- **AWS / SSM / IAM / FE / Mobile Impact:** **None** (no IAM, SSM, SePay, SMTP, OTP, or FE/Mobile changes).
+
+## Files Modified / Added
+
+| File | Changes |
+| :--- | :--- |
+| `be01a/src/main/java/com/casms/coreiam/WeatherProviderAdapter.java` | **W01:** Query Open-Meteo Marine & Forecast with `past_days=1&forecast_days=8&timezone=Asia%2FHo_Chi_Minh` while keeping business horizon strictly `[now - 6h, now + 7d]`. **W03:** Evaluate `STALE` against hourly slot end `!slotEnd.isAfter(now - 6h)`. **W04:** Add `hasField`, `missingScreeningFields`, `hasFullScreeningCoverage`, `coverageState` on `ForecastResult` (preserving 8-arg record signature). **W06/W07:** Validate HTTP 200 payload (JSON object, no `error:true`, non-empty `hourly.time`, at least one numeric value) before 600s caching; short 30s backoff for invalid/all-null/timeout and bounded `Retry-After` (5–120s) for HTTP 429; key cache by `(lat, lon, VN date, past_days, forecast_days, timezone)`; detect array length mismatches vs `hourly.time.size()`; add package-private `HttpTransport` test hook. |
+| `be01a/src/main/java/com/casms/coreiam/WeatherMonitoringService.java` | **W02:** Fix `buildStayHourlySlots` to exact half-open `[start, end)` via `end.minusNanos(1)`, handle `arrival == departure`, and remove 168-slot truncation (guard ceiling 240h). **W04:** Distinguish FULL vs PARTIAL vs UNAVAILABLE/STALE/OUTSIDE_HORIZON; screen available hazards independently under PARTIAL coverage and emit `FORECAST_DATA_GAP` listing missing required screening fields (`wave_height`, `wind_gusts_10m`, `precipitation`, `weather_code`); never emit `FORECAST_DATA_GAP` for `OUTSIDE_HORIZON`. **W05:** Field-specific `canResolveHazard(...)` — resolve each hazard ONLY when 100% of sampled slots have verified data for that hazard's field, and resolve `FORECAST_DATA_GAP` ONLY on 100% FULL coverage. **Dedup:** Include `missing_fields` / `coverage_state` in `computeMaterialHash` and merge missing-field sets cleanly across stay slots. |
+| `be01a/src/test/java/com/casms/coreiam/WeatherMonitoringFinalUnitTest.java` | New deterministic fixed-clock + mocked-HTTP unit test suite (6 comprehensive tests covering all 12 mandatory scenarios in Section 9, zero live network calls). |
+| `be01a/src/test/java/com/casms/coreiam/PostgresSc01AndDbFinalTest.java` | Updated full-stay test fixtures to supply all 4 screening fields and added end-to-end PostgreSQL verification that PARTIAL coverage (Marine down) keeps `MODEL_HIGH_WAVE_INDICATED` OPEN + opens `FORECAST_DATA_GAP`, and FULL recovery resolves both cleanly. |
