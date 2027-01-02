@@ -295,7 +295,11 @@ class MaritimeRouteReferenceCatalog {
 
     private static String sha256(byte[] data) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+            // Normalize CRLF -> LF so Git checkout line endings on Windows vs Linux verify identically
+            byte[] normalized = new String(data, StandardCharsets.UTF_8)
+                    .replace("\r\n", "\n")
+                    .getBytes(StandardCharsets.UTF_8);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(normalized));
         } catch (Exception ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);
         }
