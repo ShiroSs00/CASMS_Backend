@@ -9,3 +9,7 @@ appspec.yml text eol=lf
 infra/aws-ssm/*.json text eol=lf
 database/fixtures/historical/*.sql text eol=lf
 database/scripts/*.sh text eol=lf
+be01a/src/main/resources/route-reference/**/*.csv text eol=lf
+be01a/src/main/resources/route-reference/**/*.geojson text eol=lf
+be01a/src/main/resources/route-reference/**/*.json text eol=lf
+be01a/src/main/resources/route-reference/**/*.txt text eol=lf

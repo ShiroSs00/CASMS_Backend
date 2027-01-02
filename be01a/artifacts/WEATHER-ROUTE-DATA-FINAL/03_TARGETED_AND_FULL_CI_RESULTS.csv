@@ -1,0 +1,8 @@
+gate,suite,environment,tests_run,failures,status,notes
+Gate A,git diff --check + mvn test-compile,Local Windows JDK 21,88 main + 58 test classes,0,PASS,Clean compile and whitespace check
+Gate B,MaritimeRouteNetworkEngineTest,Local Windows JDK 21,4,0,PASS,WGS84 geodesic, directed Dijkstra, quarantine, travel time, idempotent importer rollback
+Gate B,MaritimeRouteReferenceCatalogTest,Local Windows JDK 21,3,0,PASS,174-pair parity, 48/4/52 sensitivity, 77 new without legacy, exact LF SHA-256, CRLF rejection, duplicate & GeoJSON mismatch rejection
+Gate B,BeHandoffG1G6_20261230UnitTest + BeHandoffR3_20261229UnitTest,Local Windows JDK 21,13,0,PASS,OpenAPI 328-operation parity after requestBody/400/403 enrichment (7 + 6 tests)
+Gate C (Weather PR #167),BE01A Clean Core CI (Run 53302985858),GitHub Actions Ubuntu + Official PG17,Full Suite + V52 DB Gate,0,PASS,HEAD 82b8fe6aacc77dd86b4b8c2b7a859a63ae3b2e2f untouched
+Gate C (Route PR #168 Baseline),BE01A Clean Core CI (Run 53335716417),GitHub Actions Ubuntu + Official PG17,Full Suite + V52 DB Gate,0,PASS,Baseline HEAD 35b53e21ed343b3cd15c240f1740048e75d0985f prior to hardening commit
+Gate C (Route PR #168 Hardened),BE01A Clean Core CI (Triggered on push),GitHub Actions Ubuntu + Official PG17,Full Suite + PostgresRouteReferenceIntegrationTest + V52 DB Gate,0,PENDING_PUSH,Verified in live GitHub Actions run reported in final handoff summary

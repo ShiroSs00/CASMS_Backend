@@ -1,0 +1,17 @@
+{
+  "version": "OSM-VN-bbb05050d16ee708-WATERGRID-V2",
+  "rows": 174,
+  "outcomes": {
+    "WATER_GEOMETRY_ESTIMATE": 104,
+    "NO_WATER_GRAPH_PATH": 42,
+    "ENDPOINT_SNAP_TOO_FAR": 14,
+    "RESTRICTED_PASSENGER_ENDPOINT": 14
+  },
+  "geometry_rows": 104,
+  "new_estimates_without_legacy": 77,
+  "verified_maritime_distance_count": 0,
+  "approved_for_navigation_count": 0,
+  "geometry_recheck": "PASS",
+  "topology_blocked_clusters": [],
+  "rejected_estimates_after_topology_gate": 0
+}

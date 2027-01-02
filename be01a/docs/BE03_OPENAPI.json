@@ -15828,6 +15828,63 @@
           }
         }
       }
+    },
+    "/api/itinerary/route-network/preview": {
+      "post": {
+        "summary": "Read-only maritime route network preview (WGS84 geodesic + OSM water-grid reference + provenance + travel time)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["originPortId", "destinationPortId"],
+                "properties": {
+                  "originPortId": { "type": "string", "format": "uuid" },
+                  "destinationPortId": { "type": "string", "format": "uuid" },
+                  "shipId": { "type": "string", "format": "uuid", "nullable": true },
+                  "effectiveDate": { "type": "string", "format": "date", "nullable": true },
+                  "weightPolicy": { "type": "string", "enum": ["SHORTEST_DISTANCE", "FASTEST_TIME"], "nullable": true },
+                  "mandatoryBufferMinutes": { "type": "integer", "minimum": 0, "nullable": true },
+                  "optionalReserveMinutes": { "type": "integer", "minimum": 0, "nullable": true }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": { "description": "Bad Request (SAME_PORT_LEG_FORBIDDEN, INVALID_BUFFER, INVALID_WEIGHT_POLICY)" },
+          "403": { "description": "Forbidden (requires OPERATIONS_MANAGER, CRUISE_MANAGER, or SHIP_MANAGER)" }
+        }
+      }
+    },
+    "/api/itinerary/route-network/provenance-audit": {
+      "get": {
+        "summary": "Read-only audit classifying legacy route_leg_version rows by provenance quality and reporting reference catalog parity",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": { "description": "Forbidden (requires OPERATIONS_MANAGER)" }
+        }
+      }
     }
   },
   "components": {

@@ -361,3 +361,5 @@
 | GET | /api/ships/{id}/model-bindings | [fleet-standard-01](fleet-standard-01.md) |
 | POST | /api/ships/{id}/model-cutover/dry-run | [fleet-standard-01](fleet-standard-01.md) |
 | POST | /api/ships/{id}/model-cutover/apply | [fleet-standard-01](fleet-standard-01.md) |
+| POST | /api/itinerary/route-network/preview | Read-only maritime route network preview | [itx-21-routenetworkpreview.md](itx-21-routenetworkpreview.md) |
+| GET | /api/itinerary/route-network/provenance-audit | Read-only legacy route provenance audit | [itx-22-routenetworkprovenanceaudit.md](itx-22-routenetworkprovenanceaudit.md) |

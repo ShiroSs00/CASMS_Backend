@@ -1,0 +1,6 @@
+Source: OpenStreetMap Vietnam PBF extract by Geofabrik (replication 5018, 2027-01-01T21:22:00Z)
+Source PBF SHA-256: bbb05050d16ee7089fcc69a3f4e7b6259644da50eee3460f4d464d236d50f617
+Dataset Version: OSM-VN-bbb05050d16ee708-WATERGRID-V2
+Attribution: (c) OpenStreetMap contributors; extract by Geofabrik.
+License: Open Database License (ODbL) 1.0 (https://opendatacommons.org/licenses/odbl/1-0/)
+Disclaimer: Unverified coastal water-grid planning reference ONLY. NOT a nautical chart, NOT approved for navigation, NOT eligible for auto-confirmation.
