@@ -66,8 +66,21 @@ class MaritimeRouteReferenceCatalog {
             String version,
             Map<String, String> verifiedSha256ByFile,
             Map<String, Integer> countsByEstimateStatus,
+            Map<String, Integer> countsByResolutionSensitivity,
+            int newEstimatesWithoutLegacyCount,
             Map<String, ReferenceCandidate> byDirectedPair
     ) {}
+
+    private record ParsedGeometry(
+            String originCode,
+            String destinationCode,
+            List<LatLon> points
+    ) {}
+
+    private static final java.util.Set<String> ALLOWED_SENSITIVITIES = java.util.Set.of(
+            "GRID_DELTA_LE_10_PERCENT",
+            "GRID_DELTA_GT_10_PERCENT",
+            "COARSER_GRID_NO_PATH");
 
     private final LoadedSnapshot snapshot;
 
@@ -81,6 +94,14 @@ class MaritimeRouteReferenceCatalog {
 
     Map<String, Integer> countsByEstimateStatus() {
         return snapshot.countsByEstimateStatus();
+    }
+
+    Map<String, Integer> countsByResolutionSensitivity() {
+        return snapshot.countsByResolutionSensitivity();
+    }
+
+    int newEstimatesWithoutLegacyCount() {
+        return snapshot.newEstimatesWithoutLegacyCount();
     }
 
     Map<String, String> verifiedSha256ByFile() {
@@ -129,7 +150,7 @@ class MaritimeRouteReferenceCatalog {
 
             // 1. Parse geometries keyed by route_candidate_id
             JsonNode geoRoot = json.readTree(geoBytes);
-            Map<String, List<LatLon>> geometriesById = new LinkedHashMap<>();
+            Map<String, ParsedGeometry> geometriesById = new LinkedHashMap<>();
             for (JsonNode feat : geoRoot.path("features")) {
                 JsonNode props = feat.path("properties");
                 String cid = props.path("route_candidate_id").asText("");
@@ -143,6 +164,11 @@ class MaritimeRouteReferenceCatalog {
                 if (!version.equals(props.path("network_version").asText(""))) {
                     throw new IllegalStateException("GeoJSON network_version mismatch for " + cid);
                 }
+                String geoOrigin = props.path("origin_code").asText("");
+                String geoDest = props.path("destination_code").asText("");
+                if (geoOrigin.isBlank() || geoDest.isBlank()) {
+                    throw new IllegalStateException("GeoJSON feature missing origin_code/destination_code: " + cid);
+                }
                 JsonNode coords = feat.path("geometry").path("coordinates");
                 if (!coords.isArray() || coords.size() < 2) {
                     throw new IllegalStateException("Invalid LineString coordinates for " + cid);
@@ -153,7 +179,7 @@ class MaritimeRouteReferenceCatalog {
                     double lat = pt.get(1).asDouble();
                     pts.add(new LatLon(lat, lon));
                 }
-                geometriesById.put(cid, List.copyOf(pts));
+                geometriesById.put(cid, new ParsedGeometry(geoOrigin, geoDest, List.copyOf(pts)));
             }
 
             // 2. Parse 174-pair CSV deterministically (handling quoted commas)
@@ -169,6 +195,8 @@ class MaritimeRouteReferenceCatalog {
 
             Map<String, ReferenceCandidate> map = new LinkedHashMap<>();
             Map<String, Integer> counts = new LinkedHashMap<>();
+            Map<String, Integer> sensitivityCounts = new LinkedHashMap<>();
+            int newWithoutLegacy = 0;
             int geomMatched = 0;
             for (int r = 1; r < rows.size(); r++) {
                 String[] cells = rows.get(r);
@@ -195,26 +223,47 @@ class MaritimeRouteReferenceCatalog {
                 }
                 BigDecimal estNm = decOrNull(cell(cells, col, "estimated_water_path_nm"));
                 String candId = cell(cells, col, "route_candidate_id");
+                int geomVertices = intOrZero(cell(cells, col, "geometry_vertices"));
+                int legacyCount = intOrZero(cell(cells, col, "legacy_count"));
+                String sensitivity = emptyToNull(cell(cells, col, "resolution_sensitivity"));
                 List<LatLon> geom = List.of();
                 if ("WATER_GEOMETRY_ESTIMATE".equals(status)) {
                     if (estNm == null || estNm.compareTo(BigDecimal.ZERO) <= 0 || candId.isBlank()) {
                         throw new IllegalStateException("WATER_GEOMETRY_ESTIMATE missing distance or candidate_id: " + pk);
                     }
-                    geom = geometriesById.get(candId);
-                    if (geom == null || geom.size() < 2) {
+                    ParsedGeometry parsedGeom = geometriesById.get(candId);
+                    if (parsedGeom == null || parsedGeom.points().size() < 2) {
                         throw new IllegalStateException("Missing 1:1 geometry for candidate_id: " + candId);
                     }
+                    if (!origin.equalsIgnoreCase(parsedGeom.originCode())
+                            || !dest.equalsIgnoreCase(parsedGeom.destinationCode())) {
+                        throw new IllegalStateException("Geometry endpoint mismatch for " + candId
+                                + ": csv=" + origin + ">" + dest
+                                + " geojson=" + parsedGeom.originCode() + ">" + parsedGeom.destinationCode());
+                    }
+                    if (geomVertices > 0 && parsedGeom.points().size() != geomVertices) {
+                        throw new IllegalStateException("Geometry vertex count mismatch for " + candId
+                                + ": csv=" + geomVertices + " geojson=" + parsedGeom.points().size());
+                    }
+                    if (sensitivity == null || !ALLOWED_SENSITIVITIES.contains(sensitivity)) {
+                        throw new IllegalStateException("Invalid resolution_sensitivity for " + pk + ": " + sensitivity);
+                    }
+                    geom = parsedGeom.points();
                     geomMatched++;
+                    sensitivityCounts.merge(sensitivity, 1, Integer::sum);
+                    if (legacyCount == 0) {
+                        newWithoutLegacy++;
+                    }
                 } else {
-                    if (estNm != null) {
-                        throw new IllegalStateException("Non-estimate status must have null distance: " + pk + " (" + status + ")");
+                    if (estNm != null || !candId.isBlank()) {
+                        throw new IllegalStateException("Non-estimate status must have null distance and blank candidate_id: " + pk + " (" + status + ")");
                     }
                 }
                 ReferenceCandidate cand = new ReferenceCandidate(
                         cell(cells, col, "cluster"),
                         origin,
                         dest,
-                        intOrZero(cell(cells, col, "legacy_count")),
+                        legacyCount,
                         decOrNull(cell(cells, col, "legacy_distance_nm")),
                         emptyToNull(cell(cells, col, "legacy_source")),
                         decOrNull(cell(cells, col, "catalog_geodesic_reference_nm")),
@@ -227,7 +276,7 @@ class MaritimeRouteReferenceCatalog {
                         decOrNull(cell(cells, col, "mapped_land_clearance_m")),
                         decOrNull(cell(cells, col, "study_boundary_clearance_m")),
                         emptyToNull(candId),
-                        intOrZero(cell(cells, col, "geometry_vertices")),
+                        geomVertices,
                         netVer,
                         cell(cells, col, "quality"),
                         cell(cells, col, "draft_depth_clearance"),
@@ -235,7 +284,7 @@ class MaritimeRouteReferenceCatalog {
                         false,
                         false,
                         cell(cells, col, "reason"),
-                        emptyToNull(cell(cells, col, "resolution_sensitivity")),
+                        sensitivity,
                         geom
                 );
                 map.put(pk, cand);
@@ -250,8 +299,27 @@ class MaritimeRouteReferenceCatalog {
                 throw new IllegalStateException("Geometry 1:1 parity mismatch: matched=" + geomMatched
                         + " geojson=" + geometriesById.size());
             }
+            JsonNode outcomesNode = summary.path("outcomes");
+            if (outcomesNode.isObject()) {
+                var it = outcomesNode.fields();
+                while (it.hasNext()) {
+                    var e = it.next();
+                    int actual = counts.getOrDefault(e.getKey(), 0);
+                    int expected = e.getValue().asInt(-1);
+                    if (actual != expected) {
+                        throw new IllegalStateException("Outcome count mismatch for " + e.getKey()
+                                + ": parsed=" + actual + " expected=" + expected);
+                    }
+                }
+            }
+            int expectedNewWithoutLegacy = summary.path("new_estimates_without_legacy").asInt(-1);
+            if (expectedNewWithoutLegacy >= 0 && newWithoutLegacy != expectedNewWithoutLegacy) {
+                throw new IllegalStateException("new_estimates_without_legacy mismatch: parsed="
+                        + newWithoutLegacy + " expected=" + expectedNewWithoutLegacy);
+            }
             return new LoadedSnapshot(version, Collections.unmodifiableMap(verified),
-                    Collections.unmodifiableMap(counts), Collections.unmodifiableMap(map));
+                    Collections.unmodifiableMap(counts), Collections.unmodifiableMap(sensitivityCounts),
+                    newWithoutLegacy, Collections.unmodifiableMap(map));
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to parse route reference dataset", ex);
         }
@@ -295,11 +363,8 @@ class MaritimeRouteReferenceCatalog {
 
     private static String sha256(byte[] data) {
         try {
-            // Normalize CRLF -> LF so Git checkout line endings on Windows vs Linux verify identically
-            byte[] normalized = new String(data, StandardCharsets.UTF_8)
-                    .replace("\r\n", "\n")
-                    .getBytes(StandardCharsets.UTF_8);
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(normalized));
+            // Exact raw-byte SHA-256 verification (LF pinned via .gitattributes; never silently mask CRLF drift)
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
         } catch (Exception ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);
         }

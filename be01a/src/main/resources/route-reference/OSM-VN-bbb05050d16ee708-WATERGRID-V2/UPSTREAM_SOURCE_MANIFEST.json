@@ -1,0 +1,31 @@
+{
+  "dataset_version": "OSM-VN-bbb05050d16ee708-WATERGRID-V2",
+  "upstream_archive": "CASMS_ROUTE_DATA_REFERENCE_20270102.zip",
+  "upstream_archive_sha256": "7a7270c65a4eba3600579981265555fe418e665c8486c5abbfd3c4c9fab52c14",
+  "license": "ODbL-1.0",
+  "attribution": "© OpenStreetMap contributors; extract by Geofabrik.",
+  "line_ending_policy": "Git working tree and classpath resources are pinned to LF via .gitattributes. Both upstream raw ZIP SHA-256 and canonical LF SHA-256 are recorded explicitly without conflation.",
+  "files": {
+    "ROUTE_CANDIDATE_MATRIX_174.csv": {
+      "upstream_zip_path": "out/ROUTE_CANDIDATE_MATRIX_174.csv",
+      "upstream_raw_eol": "CRLF",
+      "upstream_raw_bytes": 62748,
+      "upstream_raw_sha256": "e5486da2177918f42715810fb311bf888f4a8041b8a0c91f9633b801ff16a825",
+      "canonical_lf_sha256": "5cf7a695b56e4b1e5e3c7189af29de171d1ada5acb306ba3828fda45423b68c6"
+    },
+    "ROUTE_CANDIDATE_GEOMETRIES.geojson": {
+      "upstream_zip_path": "out/ROUTE_CANDIDATE_GEOMETRIES.geojson",
+      "upstream_raw_eol": "LF",
+      "upstream_raw_bytes": 90789,
+      "upstream_raw_sha256": "a53b315383e9db72284cedc7ece2166f54dc9afcc816df3914c82ec0527e29d6",
+      "canonical_lf_sha256": "a53b315383e9db72284cedc7ece2166f54dc9afcc816df3914c82ec0527e29d6"
+    },
+    "ROUTE_BUILD_SUMMARY.json": {
+      "upstream_zip_path": "out/ROUTE_BUILD_SUMMARY.json",
+      "upstream_raw_eol": "LF",
+      "upstream_raw_bytes": 484,
+      "upstream_raw_sha256": "f03026cf7b351146b4d1f43f681288df47086fdbd7f7e2572ef5d6c2219b5f7c",
+      "canonical_lf_sha256": "f03026cf7b351146b4d1f43f681288df47086fdbd7f7e2572ef5d6c2219b5f7c"
+    }
+  }
+}

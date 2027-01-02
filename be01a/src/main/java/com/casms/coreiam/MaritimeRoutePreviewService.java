@@ -132,6 +132,14 @@ class MaritimeRoutePreviewService {
         if (mandBuf < 0 || optRes < 0) {
             throw error(BAD_REQUEST, "INVALID_BUFFER", "mandatoryBufferMinutes", "Buffer values must be non-negative.");
         }
+        if (body.weightPolicy() != null && !body.weightPolicy().isBlank()) {
+            try {
+                WeightPolicy.valueOf(body.weightPolicy().trim().toUpperCase());
+            } catch (IllegalArgumentException ex) {
+                throw error(BAD_REQUEST, "INVALID_WEIGHT_POLICY", "weightPolicy",
+                        "Unsupported weightPolicy; allowed: SHORTEST_DISTANCE, FASTEST_TIME.");
+            }
+        }
 
         ShipConstraints shipConstraints = null;
         if (body.shipId() != null) {
@@ -237,7 +245,7 @@ class MaritimeRoutePreviewService {
             routeDistanceNm = ref.estimatedWaterPathNm();
             geometry = ref.geometry();
             reason = ref.reason();
-            if ("COARSER_GRID_NO_PATH".equals(resSensitivity) || "DELTA_GT_10_PCT".equals(resSensitivity)) {
+            if ("COARSER_GRID_NO_PATH".equals(resSensitivity) || "GRID_DELTA_GT_10_PERCENT".equals(resSensitivity)) {
                 advisories.add("Cảnh báo độ nhạy lưới (" + resSensitivity
                         + "): cần OPS ưu tiên đối chiếu nguồn hàng hải chính thức trước khi lập route_leg_version.");
             }
@@ -255,8 +263,10 @@ class MaritimeRoutePreviewService {
             reason = "Cặp điểm dừng không thuộc 174 cặp nội cụm hợp lệ trong ma trận tham chiếu (không tự nối chéo cụm).";
         }
 
-        // Compute travel time only from actual available non-null route distance (never from 0 or straight-line fallback)
-        BigDecimal distForTime = routeDistanceNm != null ? routeDistanceNm : existingDist;
+        // Compute travel time strictly from usable non-null distance (NEVER leak legacy distance into RESTRICTED/NO_ROUTE)
+        BigDecimal distForTime = routeDistanceNm != null
+                ? routeDistanceNm
+                : ("LEGACY_SCENARIO_ONLY".equals(estimateStatus) ? existingDist : null);
         TravelTimeBreakdown tt = MaritimeRouteNetworkEngine.computeTravelTime(
                 List.of(), distForTime, shipConstraints, mandBuf, optRes);
 
