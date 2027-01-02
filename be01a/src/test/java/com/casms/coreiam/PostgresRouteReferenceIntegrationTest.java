@@ -30,11 +30,11 @@ class PostgresRouteReferenceIntegrationTest {
 
     private UUID seedUser(String role) {
         UUID id = UUID.randomUUID();
-        String email = "route-test-" + id.toString().substring(0, 8) + "@casms.local";
+        String username = "route-test-" + id.toString().substring(0, 8);
         jdbc.update("""
-                INSERT INTO casms_core.app_user(id, email, password_hash, full_name, role, status)
-                VALUES (?, ?, 'bcrypt-placeholder', 'Route Test User', ?, 'ACTIVE')
-                """, id, email, role);
+                INSERT INTO casms_core.app_user(id, username, role, status, password_hash)
+                VALUES (?, ?, ?, 'ACTIVE', '$2a$10$7EqJtq98hPqEX7fNZaFWoOHi7q8x8G3H1b9rQ5M2mQ2b6sN8q0l2K')
+                """, id, username, role);
         return id;
     }
 
